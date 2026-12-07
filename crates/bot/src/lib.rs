@@ -4,9 +4,9 @@
 //! (rightward, with a little credit for height so walls get climbed), deduplicated on a coarse
 //! key (position, speed, grounded, enemies left) and the best `beam` survive each round.
 
-use ns_core::{Buttons, Game, SUB, State, Status};
-use ns_headless::Content;
 use std::collections::HashMap;
+use superluna_core::{Buttons, Game, SUB, State, Status};
+use superluna_headless::Content;
 
 pub struct Options {
     pub beam: usize,

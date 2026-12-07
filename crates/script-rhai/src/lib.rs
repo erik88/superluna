@@ -5,21 +5,24 @@
 //! - Reads (pixels): `left`, `top`, `right`, `bottom` (last pixel inside the hitbox),
 //!   `center_x`, `center_y`, `w`, `h`; `player_x`, `player_y` (player centre).
 //! - Reads (sub-pixels, 256 per pixel): `x`, `y`, `vx`, `vy`, `player_vx`, `player_vy`.
-//! - Reads: `id`, `kind`, `frame`, `on_ground`, `hit_wall_left`, `hit_wall_right`.
+//! - Reads: `id`, `kind`, `frame`, `on_ground`, `hit_wall_left`, `hit_wall_right`, `player_facing`,
+//!   `player_run`, `player_up`, `player_down`, `player_carrying`, `is_carried`.
 //! - Script state: `e.get_var("name")` (0 if unset), `e.set_var("name", value)`.
-//! - Commands: `e.set_vx(v)`, `e.set_vy(v)`, `e.emit("event")`, `e.remove()`.
+//! - Commands: `e.set_vx(v)`, `e.set_vy(v)`, `e.emit("event")`, `e.remove()`, `e.hurt_player()`,
+//!   `e.carry()`.
 //! - Queries: `e.solid_at(px, py)`, `e.floor_at(px, py)`, `e.rand(n)` (deterministic, 0..n).
 //!
-//! Handlers: `on_spawn(e)`, `on_tick(e)`, `on_event(e, name)`. All are optional. Top-level code
-//! runs before every handler call, so use it only for `const` declarations, which handlers read as
-//! `global::NAME`. Nothing else persists between calls: keep state in `set_var`.
+//! Handlers: `on_spawn(e)`, `on_tick(e)`, `on_stomp(e)`, `on_touch(e)`, `on_release(e)`,
+//! `on_event(e, name)`. All are optional. Top-level code runs before every handler call, so use it
+//! only for `const` declarations, which handlers read as `global::NAME`. Nothing else persists
+//! between calls: keep state in `set_var`.
 
-use ns_script_api::{Command, Hook, HookInput, SUB, ScriptBackend, WorldQuery, det_rand};
 use rhai::{AST, CallFnOptions, Dynamic, Engine, Scope};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use superluna_script_api::{Command, Hook, HookInput, SUB, ScriptBackend, WorldQuery, det_rand};
 
 /// Per-call handle given to scripts. Clones share the same buffers.
 #[derive(Clone)]
@@ -111,6 +114,18 @@ impl RhaiBackend {
         });
         engine.register_get("player_vx", |c: &mut Ctx| i64::from(c.input.player.vx));
         engine.register_get("player_vy", |c: &mut Ctx| i64::from(c.input.player.vy));
+        engine.register_get("player_facing", |c: &mut Ctx| {
+            i64::from(c.input.player.facing)
+        });
+        engine.register_get("player_run", |c: &mut Ctx| c.input.player.holding_run);
+        engine.register_get("player_up", |c: &mut Ctx| c.input.player.holding_up);
+        engine.register_get("player_down", |c: &mut Ctx| c.input.player.holding_down);
+        engine.register_get("player_carrying", |c: &mut Ctx| {
+            c.input.player.carrying != 0
+        });
+        engine.register_get("is_carried", |c: &mut Ctx| {
+            c.input.player.carrying == c.input.me.id
+        });
 
         engine.register_fn("get_var", |c: &mut Ctx, name: &str| {
             c.vars.borrow().get(name).copied().unwrap_or(0)
@@ -129,6 +144,8 @@ impl RhaiBackend {
             c.push(Command::Emit(name.to_string()))
         });
         engine.register_fn("remove", |c: &mut Ctx| c.push(Command::Remove));
+        engine.register_fn("hurt_player", |c: &mut Ctx| c.push(Command::HurtPlayer));
+        engine.register_fn("carry", |c: &mut Ctx| c.push(Command::Carry));
         engine.register_fn("solid_at", |c: &mut Ctx, px: i64, py: i64| {
             c.world.solid_at(to_i32(px), to_i32(py))
         });
@@ -167,6 +184,16 @@ impl RhaiBackend {
 }
 
 impl ScriptBackend for RhaiBackend {
+    fn has_handler(&self, script_id: &str, hook: &Hook) -> bool {
+        let Some(ast) = self.scripts.get(script_id) else {
+            return false;
+        };
+        let name = hook.handler_name();
+        let arity = if matches!(hook, Hook::Event(_)) { 2 } else { 1 };
+        ast.iter_functions()
+            .any(|f| f.name == name && f.params.len() == arity)
+    }
+
     fn call(
         &self,
         script_id: &str,
@@ -178,14 +205,10 @@ impl ScriptBackend for RhaiBackend {
             .scripts
             .get(script_id)
             .ok_or_else(|| format!("no script named '{script_id}'"))?;
-        let name = hook.handler_name();
-        let arity = if matches!(hook, Hook::Event(_)) { 2 } else { 1 };
-        if !ast
-            .iter_functions()
-            .any(|f| f.name == name && f.params.len() == arity)
-        {
+        if !self.has_handler(script_id, hook) {
             return Ok(Vec::new());
         }
+        let name = hook.handler_name();
         let ctx = Ctx {
             input: Rc::new(input.clone()),
             world,
@@ -219,7 +242,7 @@ impl ScriptBackend for RhaiBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ns_script_api::{EntityView, PlayerView};
+    use superluna_script_api::{EntityView, PlayerView};
 
     struct Flat;
     impl WorldQuery for Flat {
@@ -309,6 +332,86 @@ mod tests {
         assert!(
             run("fn on_tick(e) { let x = 1.5; }", Hook::Tick).is_err(),
             "no floats"
+        );
+    }
+
+    #[test]
+    fn stomp_touch_and_hurt_player() {
+        let mut b = RhaiBackend::new();
+        b.load(
+            "shell",
+            r#"
+            fn on_stomp(e) { e.set_var("curled", 1); }
+            fn on_touch(e) { e.hurt_player(); }
+            "#,
+        )
+        .unwrap();
+        assert!(b.has_handler("shell", &Hook::Stomp));
+        assert!(b.has_handler("shell", &Hook::Touch));
+        assert!(!b.has_handler("shell", &Hook::Tick));
+        assert_eq!(
+            b.call("shell", &Hook::Stomp, &input(), Arc::new(Flat))
+                .unwrap(),
+            vec![Command::SetVar("curled".into(), 1)]
+        );
+        assert_eq!(
+            b.call("shell", &Hook::Touch, &input(), Arc::new(Flat))
+                .unwrap(),
+            vec![Command::HurtPlayer]
+        );
+    }
+
+    #[test]
+    fn carry_and_release_hooks() {
+        let mut b = RhaiBackend::new();
+        b.load(
+            "item",
+            r#"
+            fn on_touch(e) { if e.player_run && !e.player_carrying { e.carry(); } }
+            fn on_release(e) {
+                if e.player_down {
+                    e.set_vx(0);
+                } else if e.player_up {
+                    e.set_vy(-1000);
+                } else {
+                    e.set_vx(e.player_facing * 500);
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        assert!(b.has_handler("item", &Hook::Release));
+
+        let mut inp = input();
+        inp.player.holding_run = true;
+        inp.player.facing = -1;
+        assert_eq!(
+            b.call("item", &Hook::Touch, &inp, Arc::new(Flat)).unwrap(),
+            vec![Command::Carry]
+        );
+
+        inp.player.holding_run = false;
+        inp.player.holding_up = false;
+        inp.player.holding_down = false;
+        assert_eq!(
+            b.call("item", &Hook::Release, &inp, Arc::new(Flat))
+                .unwrap(),
+            vec![Command::SetVx(-500)]
+        );
+
+        inp.player.holding_up = true;
+        assert_eq!(
+            b.call("item", &Hook::Release, &inp, Arc::new(Flat))
+                .unwrap(),
+            vec![Command::SetVy(-1000)]
+        );
+
+        inp.player.holding_up = false;
+        inp.player.holding_down = true;
+        assert_eq!(
+            b.call("item", &Hook::Release, &inp, Arc::new(Flat))
+                .unwrap(),
+            vec![Command::SetVx(0)]
         );
     }
 

@@ -1,0 +1,5 @@
+# quad-snd 0.2.8 declares its WebAudio JS hooks as bare `extern "C"` without
+# `#[link(wasm_import_module = "env")]`; tell rust-lld to import them from "env"
+# where `web/mq_js_bundle.js` registers `macroquad_audio`.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--import-undefined"]

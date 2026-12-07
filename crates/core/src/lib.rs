@@ -10,8 +10,8 @@ mod sim;
 pub use buttons::Buttons;
 pub use feel::Feel;
 pub use level::{EntityDef, Level, ParseError, Tile};
-pub use ns_script_api::{self as script_api, SUB, TILE_PX};
 pub use sim::{Entity, Game, Player, State, Status};
+pub use superluna_script_api::{self as script_api, SUB, TILE_PX};
 
 /// Sub-pixel units per tile.
 pub const TILE: i32 = TILE_PX * SUB;

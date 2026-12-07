@@ -1,7 +1,7 @@
-use ns_script_api::{TILE_PX, WorldQuery};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+use superluna_script_api::{TILE_PX, WorldQuery};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tile {
@@ -23,6 +23,12 @@ pub struct EntityDef {
     pub h: i32,
     #[serde(default = "yes")]
     pub gravity: bool,
+    /// Optional gravity acceleration override (sub-pixels/frame^2); defaults to `feel.gravity`.
+    #[serde(default)]
+    pub gravity_accel: Option<i32>,
+    /// Optional terminal fall speed override (sub-pixels/frame); defaults to `feel.max_fall`.
+    #[serde(default)]
+    pub max_fall: Option<i32>,
     #[serde(default = "yes")]
     pub stompable: bool,
     #[serde(default = "yes")]
@@ -41,6 +47,8 @@ fn yes() -> bool {
 pub struct LevelFile {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub music: Option<String>,
     #[serde(default)]
     pub legend: BTreeMap<char, String>,
     pub rows: Vec<String>,
@@ -62,6 +70,8 @@ impl std::error::Error for ParseError {}
 pub struct Level {
     pub id: String,
     pub name: String,
+    /// Optional music track filename under `content/music/`.
+    pub music: Option<String>,
     /// Size in tiles.
     pub width: i32,
     pub height: i32,
@@ -138,6 +148,7 @@ impl Level {
         Ok(Level {
             id: file.id,
             name: file.name,
+            music: file.music,
             width,
             height,
             tiles,
@@ -198,6 +209,7 @@ mod tests {
             DEFS,
         )
         .unwrap();
+        assert_eq!(lvl.music, None);
         assert_eq!((lvl.width, lvl.height), (5, 3));
         assert_eq!(lvl.player_start, (0, 1));
         assert_eq!(lvl.spawns, vec![("walker".to_string(), 2, 1)]);
@@ -213,5 +225,15 @@ mod tests {
     fn rejects_unknown_characters_and_missing_start() {
         assert!(Level::parse(r#"(id: "t", name: "T", rows: ["P?"])"#, DEFS).is_err());
         assert!(Level::parse("(id: \"t\", name: \"T\", rows: [\"##\"])", DEFS).is_err());
+    }
+
+    #[test]
+    fn parses_optional_music_field() {
+        let lvl = Level::parse(
+            "(id: \"t\", name: \"T\", music: Some(\"02-whimsical-hillside.mp3\"), rows: [\"PG\", \"##\"])",
+            DEFS,
+        )
+        .unwrap();
+        assert_eq!(lvl.music.as_deref(), Some("02-whimsical-hillside.mp3"));
     }
 }

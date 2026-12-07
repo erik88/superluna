@@ -1,12 +1,105 @@
 // Measurable targets for the feel spec, in pixels and frames, as inclusive (min, max) ranges.
-// Change these deliberately: they are the design, feel.ron is how we get there.
+// Change these deliberately: they are the design; feel.ron is how we get there.
 (
-    full_jump_height_px: (56, 68),     // standing, jump held: about 4 tiles
-    tap_jump_height_px: (14, 30),      // standing, jump tapped for one frame: 1-2 tiles
-    run_jump_height_px: (72, 88),      // at full run speed, jump held: about 5 tiles
-    frames_to_run_max: (24, 40),       // from standstill, holding run
-    run_jump_distance_px: (104, 150),  // at full run speed, jump held, flat ground to flat ground
-    coyote_frames_work: 4,             // a jump this many frames after walking off a ledge still works
-    coyote_frames_fail: 7,             // ... and this many frames after does not
-    buffered_jump_frames: 5,           // pressing jump this many frames before landing still jumps
+    // 1. Variable jump height & airtime (standing)
+    tap_jump_height_px: (31, 37),          // 1-frame tap
+    short_jump_height_px: (37, 45),        // 4-frame hold
+    mid_jump_height_px: (45, 53),          // 8-frame hold
+    high_jump_height_px: (55, 65),         // 16-frame hold
+    full_jump_height_px: (59, 71),         // full hold (~4 tiles)
+    tap_jump_air_frames: (24, 30),
+    full_jump_air_frames: (49, 55),
+
+    // 2. Ground acceleration & top speeds (sub-pixels/frame or frames)
+    walk_top_subpx: (284, 348),            // ~1.11..1.36 px/f
+    walk_frames_to_90pct: (11, 19),
+    run_top_subpx: (514, 630),             // ~2.01..2.46 px/f
+    frames_to_run_max: (20, 30),           // frames to reach 90% run speed from rest
+    sprint_top_subpx: (676, 824),          // ~2.64..3.22 px/f
+    sprint_total_frames: (75, 99),         // from rest to 95% sprint speed
+
+    // 3. Release deceleration (frames and distance to full stop)
+    walk_stop_frames: (15, 21),
+    walk_stop_distance_px: (11, 17),
+    run_stop_frames: (31, 37),
+    run_stop_distance_px: (35, 49),
+    sprint_stop_frames: (36, 42),
+    sprint_stop_distance_px: (60, 83),
+
+    // 4. Skid & turnaround
+    run_skid_frames: (4, 10),
+    run_skid_distance_px: (7, 14),
+    sprint_skid_frames: (8, 14),
+    sprint_skid_distance_px: (14, 21),
+    skid_reaccel_frames: (13, 26),         // zero-crossing to 2.0 px/f in opposite direction
+
+    // 5. Running & sprint jump arcs
+    walk_jump_height_px: (65, 77),
+    walk_jump_distance_px: (60, 74),
+    run_jump_height_px: (74, 88),          // ~5 tiles
+    run_jump_distance_px: (117, 143),      // ~7.3..8.9 tiles
+    run_jump_air_frames: (54, 62),
+    sprint_jump_height_px: (76, 90),
+    sprint_jump_distance_px: (162, 199),   // ~10.1..12.4 tiles
+    sprint_jump_air_frames: (55, 65),
+
+    // 6. Air control
+    neutral_air_shift_px: (38, 52),
+    air_reverse_frames: (8, 13),           // frames to brake from full run to vx <= 0 in midair
+    air_coast_retention_pct: (91, 105),    // late / early horizontal speed when coasting
+
+    // 7. Fall & gravity (sub-pixels/frame^2 and sub-pixels/frame; jump held vs released)
+    ascent_gravity_held_subpx: (32, 44),     // ~0.126..0.171 px/f^2
+    ascent_gravity_cut_subpx: (79, 107),     // ~0.309..0.418 px/f^2
+    descent_gravity_held_subpx: (38, 52),    // ~0.148..0.201 px/f^2
+    descent_gravity_released_subpx: (78, 105), // ~0.304..0.411 px/f^2
+    terminal_fall_held_subpx: (986, 1157),   // ~3.85..4.52 px/f
+    terminal_fall_released_subpx: (1050, 1232), // ~4.10..4.81 px/f
+
+    // 8. Ledge forgiveness & jump buffer
+    coyote_frames_work: 4,                 // a jump this many frames after walking off a ledge works
+    coyote_frames_fail: 7,                 // ... and this many frames after does not
+    buffered_jump_frames: 5,               // pressing jump this many frames before landing still jumps
+
+    // 9. Camera follow, deadzone & turnaround smoothness
+    camera_lookahead_px: (10, 19),
+    camera_deadzone_width_px: (48, 72),
+    camera_turnaround_hysteresis_px: (15, 30),
+    camera_catchup_speed_subpx: (898, 1350), // ~3.51..5.27 px/f
+    camera_max_reversal_step_px: (0, 5),     // no sudden camera jolt on turnaround
+    camera_jump_vert_shift_px: (0, 4),       // calm vertical camera during normal jumps
+
+    // 10. Enemy stomp bounce (jump released vs held)
+    stomp_bounce_released_px: (9, 17),       // low safety hop when jump is not held
+    stomp_bounce_released_ascent_frames: (4, 10),
+    stomp_bounce_held_1f_px: (39, 51),       // held on stomp contact, released immediately after
+    stomp_bounce_held_8f_px: (54, 70),       // held 8 frames after stomp contact
+    stomp_bounce_held_full_px: (76, 92),     // full hold bounce (~5.25 tiles)
+    stomp_bounce_held_ascent_frames: (24, 34),
+
+    // 11. Roller kick, carry, gentle put-down & upward toss
+    roller_standing_kick_subpx: (649, 808),       // ~2.54..3.16 px/f (standing release)
+    roller_walk_into_kick_subpx: (668, 831),      // ~2.61..3.25 px/f (ground walk-in kick)
+    roller_running_kick_subpx: (953, 1165),       // ~3.72..4.55 px/f (running release)
+    roller_sprinting_kick_subpx: (995, 1216),     // ~3.89..4.75 px/f (sprinting release)
+    roller_post_kick_grace_frames: (10, 19),      // immunity window after kicking
+    roller_carry_center_dx_px: (10, 13),          // horizontal center offset while carried
+    roller_carry_above_feet_dy_px: (0, 3),        // vertical lift above player feet while carried
+    roller_carry_turnaround_frames: (6, 10),      // crossover frames when flipping direction
+    roller_drop_stand_slide_px: (0, 4),           // gentle put-down slide from rest
+    roller_drop_run_slide_px: (17, 31),           // gentle put-down slide from run
+    roller_drop_run_stop_frames: (14, 24),
+    roller_drop_sprint_slide_px: (23, 41),        // gentle put-down slide from sprint
+    roller_drop_sprint_stop_frames: (13, 25),
+    roller_toss_stand_peak_px: (119, 151),        // ~7.4..9.4 tiles peak upward toss
+    roller_toss_stand_ascent_frames: (32, 44),
+    roller_toss_gravity_subpx: (40, 56),          // ~0.16..0.22 px/f^2
+    roller_toss_terminal_fall_subpx: (944, 1104), // ~3.69..4.31 px/f
+    roller_toss_run_air_vx_subpx: (218, 328),     // ~0.85..1.28 px/f
+    roller_toss_run_air_distance_px: (70, 110),
+    roller_toss_run_land_slide_px: (2, 10),
+    roller_toss_sprint_air_vx_subpx: (311, 441),  // ~1.21..1.72 px/f
+    roller_toss_sprint_air_distance_px: (80, 129),
+    roller_toss_sprint_land_slide_px: (4, 14),
+    roller_post_toss_grace_frames: (10, 18),
 )

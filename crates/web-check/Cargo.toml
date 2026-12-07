@@ -1,5 +1,5 @@
 [package]
-name = "ns-web-check"
+name = "superluna-web-check"
 description = "Runs the embedded level replays inside a WebAssembly engine to prove web and desktop agree"
 version.workspace = true
 edition.workspace = true
@@ -10,4 +10,4 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-ns-headless.workspace = true
+superluna-headless.workspace = true

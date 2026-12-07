@@ -1,5 +1,5 @@
 [package]
-name = "ns-core"
+name = "superluna-core"
 description = "Deterministic 60 Hz platformer simulation: buttons in, next state out"
 version.workspace = true
 edition.workspace = true
@@ -10,4 +10,4 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ron.workspace = true
-ns-script-api.workspace = true
+superluna-script-api.workspace = true

@@ -1,8 +1,8 @@
-use ns_core::{Feel, Level};
-use ns_script_rhai::RhaiBackend;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use superluna_core::{Feel, Level};
+use superluna_script_rhai::RhaiBackend;
 
 /// All game content, loaded from a content directory:
 /// `feel.ron`, `entities.ron`, `levels/*.ron`, `scripts/*.rhai`.

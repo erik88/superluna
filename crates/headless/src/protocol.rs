@@ -16,8 +16,8 @@
 //! `restore` include an observation; add `"ascii":true` to any of them for the text view.
 
 use crate::{Content, Replay, observe, parse_inputs};
-use ns_core::{Buttons, Game, State, Status};
 use serde_json::{Value, json};
+use superluna_core::{Buttons, Game, State, Status};
 
 pub struct Session<'a> {
     content: &'a Content,

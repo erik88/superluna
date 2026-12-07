@@ -1,5 +1,5 @@
 [package]
-name = "ns-script-api"
+name = "superluna-script-api"
 description = "Language-neutral host API between the simulation and script backends"
 version.workspace = true
 edition.workspace = true

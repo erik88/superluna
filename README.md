@@ -28,8 +28,8 @@ crates/
   script-api/   language-neutral boundary: events in, commands out, engine-owned state
   core/         deterministic 60 Hz simulation (integer sub-pixels, no IO, no clock)
   script-rhai/  Rhai scripting backend (integers only, sandboxed)
-  headless/     `ns` CLI for agents and CI: JSON-lines protocol, replays, text view
-  bot/          `ns-bot`: searches for a run that completes a level and writes its replay
+  headless/     `superluna-cli` for agents and CI: JSON-lines protocol, replays, text view
+  bot/          `superluna-bot`: searches for a run that completes a level and writes its replay
   frontend/     playable game (macroquad), desktop + web, placeholder art
   web-check/    replays every level inside WebAssembly to prove the web build matches desktop
 content/
@@ -43,7 +43,7 @@ content/
 ## Play
 
 ```sh
-cargo run --release -p ns-frontend         # desktop
+cargo run --release -p superluna-frontend         # desktop
 scripts/build-web.sh && python3 -m http.server -d web/dist 8080   # browser, then open localhost:8080
 ```
 
@@ -54,7 +54,7 @@ your inputs to `meadow-1.local.inputs`.
 ## For agents
 
 ```sh
-cargo run --release -p ns-headless --bin ns -- serve     # JSON lines on stdin/stdout
+cargo run --release -p superluna-headless --bin superluna-cli -- serve     # JSON lines on stdin/stdout
 ```
 
 ```json
@@ -68,14 +68,15 @@ cargo run --release -p ns-headless --bin ns -- serve     # JSON lines on stdin/s
 
 Buttons: `L R U D J X` (`J` jump, `X` run), `-` for none. Run-length inputs: `30*RX 12*RXJ`.
 The full command list is in `crates/headless/src/protocol.rs`. Other commands:
-`ns view LEVEL [INPUTS]` prints the screen as text, and `ns record LEVEL INPUTS --out FILE` writes
-a checked replay.
+`superluna-cli view LEVEL [INPUTS]` prints the screen as text, `superluna-cli record LEVEL INPUTS --out FILE` writes
+a checked replay, `superluna-cli measure SCENARIO [INPUTS]` emits per-frame kinematics CSV, and
+`superluna-cli render SCENARIO [INPUTS] --out DIR` renders PNG frames.
 
 ## Adding a level
 
 1. Write `content/levels/<id>.ron`: `.` empty, `#` solid, `=` jump-through platform, `G` goal,
    `P` start; other characters map to entity kinds through `legend`.
-2. `cargo run --release -p ns-bot -- <id> --write` finds a completing run and writes `<id>.replay`
+2. `cargo run --release -p superluna-bot -- <id> --write` finds a completing run and writes `<id>.replay`
    (or record one yourself).
 3. `scripts/ci.sh` must pass. Every level ships with a replay that completes it. Any change to
    physics, scripts or the level that breaks a replay fails CI, as does any script error.

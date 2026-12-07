@@ -1,8 +1,8 @@
 //! Same inputs, same result: twice in a row, and across a save state written to JSON and back.
 
-use ns_core::{Game, State};
-use ns_headless::{Content, Replay};
 use std::path::Path;
+use superluna_core::{Game, State};
+use superluna_headless::{Content, Replay};
 
 fn content() -> Content {
     Content::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")).unwrap()

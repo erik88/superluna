@@ -2,13 +2,13 @@
 //! under Node. It replays every embedded level replay and reports whether each one matches its
 //! recorded checkpoints, which were produced by the desktop build.
 
-use ns_headless::{Content, Replay};
+use superluna_headless::{Content, Replay};
 
 const FEEL: &str = include_str!("../../../content/feel.ron");
 const ENTITIES: &str = include_str!("../../../content/entities.ron");
 const LEVELS: [&str; 1] = [include_str!("../../../content/levels/meadow-1.ron")];
 const REPLAYS: [&str; 1] = [include_str!("../../../content/levels/meadow-1.replay")];
-const SCRIPTS: [(&str, &str); 2] = [
+const SCRIPTS: [(&str, &str); 3] = [
     (
         "walker",
         include_str!("../../../content/scripts/walker.rhai"),
@@ -16,6 +16,10 @@ const SCRIPTS: [(&str, &str); 2] = [
     (
         "hopper",
         include_str!("../../../content/scripts/hopper.rhai"),
+    ),
+    (
+        "roller",
+        include_str!("../../../content/scripts/roller.rhai"),
     ),
 ];
 

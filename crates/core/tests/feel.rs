@@ -1,20 +1,87 @@
 //! Checks that `content/feel.ron` produces the measurable results in `content/feel_targets.ron`.
 
-use ns_core::script_api::NoScripts;
-use ns_core::{Buttons, Feel, Game, Level, SUB, TILE_PX};
 use serde::Deserialize;
 use std::sync::Arc;
+use superluna_core::script_api::NoScripts;
+use superluna_core::{Buttons, Feel, Game, Level, SCREEN_W, SUB, TILE_PX};
 
 #[derive(Deserialize)]
 struct Targets {
-    full_jump_height_px: (i32, i32),
+    // 1. Variable jump hold
     tap_jump_height_px: (i32, i32),
-    run_jump_height_px: (i32, i32),
+    short_jump_height_px: (i32, i32),
+    mid_jump_height_px: (i32, i32),
+    high_jump_height_px: (i32, i32),
+    full_jump_height_px: (i32, i32),
+    tap_jump_air_frames: (i32, i32),
+    full_jump_air_frames: (i32, i32),
+
+    // 2. Ground accel & sprint
+    walk_top_subpx: (i32, i32),
+    walk_frames_to_90pct: (i32, i32),
+    run_top_subpx: (i32, i32),
     frames_to_run_max: (i32, i32),
+    sprint_top_subpx: (i32, i32),
+    sprint_total_frames: (i32, i32),
+
+    // 3. Release deceleration
+    walk_stop_frames: (i32, i32),
+    walk_stop_distance_px: (i32, i32),
+    run_stop_frames: (i32, i32),
+    run_stop_distance_px: (i32, i32),
+    sprint_stop_frames: (i32, i32),
+    sprint_stop_distance_px: (i32, i32),
+
+    // 4. Skid & turnaround
+    run_skid_frames: (i32, i32),
+    run_skid_distance_px: (i32, i32),
+    sprint_skid_frames: (i32, i32),
+    sprint_skid_distance_px: (i32, i32),
+    skid_reaccel_frames: (i32, i32),
+
+    // 5. Running & sprint jump arcs
+    walk_jump_height_px: (i32, i32),
+    walk_jump_distance_px: (i32, i32),
+    run_jump_height_px: (i32, i32),
     run_jump_distance_px: (i32, i32),
+    run_jump_air_frames: (i32, i32),
+    sprint_jump_height_px: (i32, i32),
+    sprint_jump_distance_px: (i32, i32),
+    sprint_jump_air_frames: (i32, i32),
+
+    // 6. Air control
+    neutral_air_shift_px: (i32, i32),
+    air_reverse_frames: (i32, i32),
+    air_coast_retention_pct: (i32, i32),
+
+    // 7. Fall & gravity
+    ascent_gravity_held_subpx: (i32, i32),
+    ascent_gravity_cut_subpx: (i32, i32),
+    descent_gravity_held_subpx: (i32, i32),
+    descent_gravity_released_subpx: (i32, i32),
+    terminal_fall_held_subpx: (i32, i32),
+    terminal_fall_released_subpx: (i32, i32),
+
+    // 8. Coyote time & jump buffer
     coyote_frames_work: u32,
     coyote_frames_fail: u32,
     buffered_jump_frames: u32,
+
+    // 9. Camera
+    camera_lookahead_px: (i32, i32),
+    camera_deadzone_width_px: (i32, i32),
+    camera_turnaround_hysteresis_px: (i32, i32),
+    camera_catchup_speed_subpx: (i32, i32),
+    camera_max_reversal_step_px: (i32, i32),
+    camera_jump_vert_shift_px: (i32, i32),
+
+    // 10. Enemy stomp bounce
+    stomp_bounce_released_px: (i32, i32),
+    stomp_bounce_released_ascent_frames: (i32, i32),
+    stomp_bounce_held_1f_px: (i32, i32),
+    stomp_bounce_held_8f_px: (i32, i32),
+    stomp_bounce_held_full_px: (i32, i32),
+    stomp_bounce_held_ascent_frames: (i32, i32),
 }
 
 fn feel() -> Arc<Feel> {
@@ -29,7 +96,7 @@ fn targets() -> Targets {
 fn flat(ledge_col: Option<usize>) -> Arc<Level> {
     let w = 400;
     let mut rows = vec![".".repeat(w); 30];
-    rows[27].replace_range(2..3, "P");
+    rows[27].replace_range(6..7, "P");
     let floor: String = (0..w)
         .map(|c| {
             if ledge_col.is_some_and(|l| c >= l) {
@@ -51,9 +118,25 @@ fn flat(ledge_col: Option<usize>) -> Arc<Level> {
     Arc::new(Level::parse(&file, "{}").unwrap())
 }
 
+/// A tall arena with a raised platform so vertical camera behavior can be checked cleanly.
+fn tall_flat() -> Arc<Level> {
+    let w = 120;
+    let mut rows = vec![".".repeat(w); 36];
+    rows[17].replace_range(20..21, "P");
+    rows[18] = "#".repeat(w);
+    rows[19] = "#".repeat(w);
+    let file = format!(
+        "(id: \"tall\", name: \"Tall\", rows: [{}])",
+        rows.iter()
+            .map(|r| format!("{r:?}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    Arc::new(Level::parse(&file, "{}").unwrap())
+}
+
 fn game(level: Arc<Level>) -> Game {
     let mut g = Game::new(level, feel(), 0, &NoScripts);
-    // Settle onto the floor.
     for _ in 0..4 {
         g.step(Buttons::NONE, &NoScripts);
     }
@@ -68,109 +151,426 @@ fn b(s: &str) -> Buttons {
     Buttons::parse(s).unwrap()
 }
 
-/// Run `hold` for `frames`, return the highest the player's feet rose, in pixels.
-fn jump_height(g: &mut Game, press_frames: u32, steer: &str) -> i32 {
+fn player_screen_x(g: &Game) -> i32 {
+    (g.state.player.x + g.feel.player_w * SUB / 2 - g.state.cam_x) / SUB
+}
+
+struct JumpArc {
+    height_px: i32,
+    distance_px: i32,
+    air_frames: i32,
+}
+
+/// Perform a jump holding jump for `press_frames`, returning height, distance, and airtime.
+fn jump_arc(g: &mut Game, press_frames: u32, steer: &str) -> JumpArc {
     let ground = g.state.player.y;
+    let x0 = g.state.player.x;
     let mut best = ground;
-    for i in 0..120 {
+    let mut air_frames = 0;
+    for i in 0..160 {
         let jump = if i < press_frames { "J" } else { "" };
         g.step(b(&format!("{steer}{jump}")), &NoScripts);
         best = best.min(g.state.player.y);
+        air_frames = i as i32 + 1;
         if i > 2 && g.state.player.on_ground {
             break;
         }
     }
-    (ground - best) / SUB
+    JumpArc {
+        height_px: (ground - best) / SUB,
+        distance_px: (g.state.player.x - x0) / SUB,
+        air_frames,
+    }
+}
+
+fn walk_up(g: &mut Game) {
+    for _ in 0..45 {
+        g.step(b("R"), &NoScripts);
+    }
+    assert_eq!(g.state.player.vx, feel().walk_max);
 }
 
 fn run_up(g: &mut Game) {
-    for _ in 0..80 {
+    for _ in 0..55 {
         g.step(b("RX"), &NoScripts);
     }
     assert_eq!(g.state.player.vx, feel().run_max);
+}
+
+fn sprint_up(g: &mut Game) {
+    for _ in 0..115 {
+        g.step(b("RX"), &NoScripts);
+    }
+    assert_eq!(g.state.player.vx, feel().sprint_max);
 }
 
 fn in_range(name: &str, v: i32, (lo, hi): (i32, i32)) {
     assert!(lo <= v && v <= hi, "{name} = {v}, target {lo}..={hi}");
 }
 
-#[test]
-fn full_jump_height() {
-    let mut g = game(flat(None));
-    in_range(
-        "full jump",
-        jump_height(&mut g, 200, ""),
-        targets().full_jump_height_px,
-    );
-}
+// ---------------------------------------------------------------------------
+// 1. Variable jump hold
+// ---------------------------------------------------------------------------
 
 #[test]
-fn tap_jump_height() {
-    let mut g = game(flat(None));
-    in_range(
-        "tap jump",
-        jump_height(&mut g, 1, ""),
-        targets().tap_jump_height_px,
-    );
+fn jump_hold_curve() {
+    let t = targets();
+    let tap = jump_arc(&mut game(flat(None)), 1, "");
+    let short = jump_arc(&mut game(flat(None)), 4, "");
+    let mid = jump_arc(&mut game(flat(None)), 8, "");
+    let high = jump_arc(&mut game(flat(None)), 16, "");
+    let full = jump_arc(&mut game(flat(None)), 40, "");
+
+    in_range("tap jump height", tap.height_px, t.tap_jump_height_px);
+    in_range("tap jump air", tap.air_frames, t.tap_jump_air_frames);
+    in_range("4f jump height", short.height_px, t.short_jump_height_px);
+    in_range("8f jump height", mid.height_px, t.mid_jump_height_px);
+    in_range("16f jump height", high.height_px, t.high_jump_height_px);
+    in_range("full jump height", full.height_px, t.full_jump_height_px);
+    in_range("full jump air", full.air_frames, t.full_jump_air_frames);
+
+    let heights = [
+        tap.height_px,
+        short.height_px,
+        mid.height_px,
+        high.height_px,
+        full.height_px,
+    ];
+    assert!(heights.windows(2).all(|w| w[0] < w[1]), "{heights:?}");
 }
 
-#[test]
-fn holding_longer_jumps_higher() {
-    let heights: Vec<i32> = [1, 4, 8, 16, 200]
-        .iter()
-        .map(|&n| jump_height(&mut game(flat(None)), n, ""))
-        .collect();
-    assert!(heights.windows(2).all(|w| w[0] <= w[1]), "{heights:?}");
-    assert!(heights[0] < heights[4]);
-}
+// ---------------------------------------------------------------------------
+// 2. Ground acceleration & sprint momentum
+// ---------------------------------------------------------------------------
 
 #[test]
-fn run_jump_height() {
-    let mut g = game(flat(None));
-    run_up(&mut g);
-    in_range(
-        "run jump",
-        jump_height(&mut g, 200, "RX"),
-        targets().run_jump_height_px,
-    );
-}
+fn ground_accel_and_sprint() {
+    let t = targets();
+    let f = feel();
 
-#[test]
-fn frames_to_run_max() {
-    let mut g = game(flat(None));
-    let max = feel().run_max;
-    let mut frames = 0;
-    while g.state.player.vx < max {
-        g.step(b("RX"), &NoScripts);
-        frames += 1;
-        assert!(frames < 1000);
+    // Walk
+    let mut gw = game(flat(None));
+    let mut walk_f90 = 0;
+    for i in 1..=90 {
+        gw.step(b("R"), &NoScripts);
+        if walk_f90 == 0 && gw.state.player.vx * 10 >= f.walk_max * 9 {
+            walk_f90 = i;
+        }
     }
-    in_range("frames to run max", frames, targets().frames_to_run_max);
+    in_range("walk top speed", gw.state.player.vx, t.walk_top_subpx);
+    in_range("walk frames to 90%", walk_f90, t.walk_frames_to_90pct);
+
+    // Run & Sprint
+    let mut gr = game(flat(None));
+    let mut run_f90 = 0;
+    let mut run_top = 0;
+    let mut sprint_f95 = 0;
+    for i in 1..=120 {
+        gr.step(b("RX"), &NoScripts);
+        if run_f90 == 0 && gr.state.player.vx * 10 >= f.run_max * 9 {
+            run_f90 = i;
+        }
+        if i == 55 {
+            run_top = gr.state.player.vx;
+        }
+        if sprint_f95 == 0 && gr.state.player.vx * 20 >= f.sprint_max * 19 {
+            sprint_f95 = i;
+        }
+    }
+    in_range("run top speed", run_top, t.run_top_subpx);
+    in_range("frames to run 90%", run_f90, t.frames_to_run_max);
+    in_range("sprint top speed", gr.state.player.vx, t.sprint_top_subpx);
+    in_range("sprint total frames", sprint_f95, t.sprint_total_frames);
 }
 
+// ---------------------------------------------------------------------------
+// 3. Release deceleration
+// ---------------------------------------------------------------------------
+
 #[test]
-fn run_jump_distance() {
+fn release_deceleration() {
+    let t = targets();
+    let measure_stop = |prep: fn(&mut Game)| -> (i32, i32) {
+        let mut g = game(flat(None));
+        prep(&mut g);
+        let x0 = g.state.player.x;
+        let mut frames = 0;
+        while g.state.player.vx != 0 {
+            g.step(Buttons::NONE, &NoScripts);
+            frames += 1;
+            assert!(frames < 200);
+        }
+        (frames, (g.state.player.x - x0) / SUB)
+    };
+
+    let (wf, wd) = measure_stop(walk_up);
+    let (rf, rd) = measure_stop(run_up);
+    let (sf, sd) = measure_stop(sprint_up);
+
+    in_range("walk stop frames", wf, t.walk_stop_frames);
+    in_range("walk stop dist", wd, t.walk_stop_distance_px);
+    in_range("run stop frames", rf, t.run_stop_frames);
+    in_range("run stop dist", rd, t.run_stop_distance_px);
+    in_range("sprint stop frames", sf, t.sprint_stop_frames);
+    in_range("sprint stop dist", sd, t.sprint_stop_distance_px);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Skid & turnaround (with jolt-free camera check)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn skid_and_turnaround() {
+    let t = targets();
+    let measure_skid = |prep: fn(&mut Game)| -> (i32, i32, i32, i32) {
+        let mut g = game(flat(None));
+        prep(&mut g);
+        let x0 = g.state.player.x;
+        let mut skid_frames = 0;
+        let mut skid_dist = 0;
+        let mut reaccel_frames = 0;
+        let mut max_cam_step = 0;
+        let mut crossed_zero = false;
+        let mut prev_cam = g.state.cam_x;
+        for i in 1..=60 {
+            g.step(b("LX"), &NoScripts);
+            let step_px = (g.state.cam_x - prev_cam).abs() / SUB;
+            max_cam_step = max_cam_step.max(step_px);
+            prev_cam = g.state.cam_x;
+
+            // Camera must never reverse leftward while the player is still moving right.
+            if !crossed_zero {
+                assert!(
+                    g.state.cam_x >= prev_cam || g.state.player.vx <= 0,
+                    "camera jolted left during rightward skid"
+                );
+            }
+            if !crossed_zero && g.state.player.vx <= 0 {
+                crossed_zero = true;
+                skid_frames = i;
+                skid_dist = (g.state.player.x - x0) / SUB;
+            }
+            if crossed_zero && reaccel_frames == 0 && g.state.player.vx <= -2 * SUB {
+                reaccel_frames = i - skid_frames;
+            }
+        }
+        (skid_frames, skid_dist, reaccel_frames, max_cam_step)
+    };
+
+    let (rsf, rsd, rra, rcam) = measure_skid(run_up);
+    let (ssf, ssd, sra, scam) = measure_skid(sprint_up);
+
+    in_range("run skid frames", rsf, t.run_skid_frames);
+    in_range("run skid dist", rsd, t.run_skid_distance_px);
+    in_range("run skid reaccel", rra, t.skid_reaccel_frames);
+    in_range("run skid max cam step", rcam, t.camera_max_reversal_step_px);
+
+    in_range("sprint skid frames", ssf, t.sprint_skid_frames);
+    in_range("sprint skid dist", ssd, t.sprint_skid_distance_px);
+    in_range("sprint skid reaccel", sra, t.skid_reaccel_frames);
+    in_range(
+        "sprint skid max cam step",
+        scam,
+        t.camera_max_reversal_step_px,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 5. Running & sprint jump arcs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn momentum_jump_arcs() {
+    let t = targets();
+
+    let mut gw = game(flat(None));
+    walk_up(&mut gw);
+    let wj = jump_arc(&mut gw, 40, "R");
+    in_range("walk jump height", wj.height_px, t.walk_jump_height_px);
+    in_range("walk jump dist", wj.distance_px, t.walk_jump_distance_px);
+
+    let mut gr = game(flat(None));
+    run_up(&mut gr);
+    let rj = jump_arc(&mut gr, 40, "RX");
+    in_range("run jump height", rj.height_px, t.run_jump_height_px);
+    in_range("run jump dist", rj.distance_px, t.run_jump_distance_px);
+    in_range("run jump air", rj.air_frames, t.run_jump_air_frames);
+
+    let mut gs = game(flat(None));
+    sprint_up(&mut gs);
+    let sj = jump_arc(&mut gs, 40, "RX");
+    in_range("sprint jump height", sj.height_px, t.sprint_jump_height_px);
+    in_range(
+        "sprint jump dist",
+        sj.distance_px,
+        t.sprint_jump_distance_px,
+    );
+    in_range("sprint jump air", sj.air_frames, t.sprint_jump_air_frames);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Air control
+// ---------------------------------------------------------------------------
+
+#[test]
+fn air_control() {
+    let t = targets();
+
+    // Neutral standing jump -> steer right after 6 frames
     let mut g = game(flat(None));
-    run_up(&mut g);
+    for _ in 0..6 {
+        g.step(b("J"), &NoScripts);
+    }
     let x0 = g.state.player.x;
-    let mut i = 0;
-    loop {
+    for _ in 0..34 {
         g.step(b("RXJ"), &NoScripts);
-        i += 1;
-        if i > 2 && g.state.player.on_ground {
+    }
+    in_range(
+        "neutral air shift",
+        (g.state.player.x - x0) / SUB,
+        t.neutral_air_shift_px,
+    );
+
+    // Running jump -> reverse midair after 8 frames
+    let mut gr = game(flat(None));
+    run_up(&mut gr);
+    for _ in 0..8 {
+        gr.step(b("RXJ"), &NoScripts);
+    }
+    let mut rev_frames = 0;
+    for i in 1..=40 {
+        gr.step(b("LXJ"), &NoScripts);
+        if gr.state.player.vx <= 0 {
+            rev_frames = i;
             break;
         }
     }
+    in_range("air reverse frames", rev_frames, t.air_reverse_frames);
+
+    // Running jump -> release horizontal input (coast retention)
+    let mut gc = game(flat(None));
+    run_up(&mut gc);
+    for _ in 0..8 {
+        gc.step(b("RXJ"), &NoScripts);
+    }
+    let v_early = gc.state.player.vx;
+    for _ in 0..24 {
+        gc.step(b("J"), &NoScripts);
+    }
+    let retention_pct = gc.state.player.vx * 100 / v_early.max(1);
     in_range(
-        "run jump distance",
-        (g.state.player.x - x0) / SUB,
-        targets().run_jump_distance_px,
+        "air coast retention %",
+        retention_pct,
+        t.air_coast_retention_pct,
     );
 }
 
+// ---------------------------------------------------------------------------
+// 7. Fall & gravity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fall_and_gravity() {
+    let t = targets();
+
+    // Held ascent gravity
+    let mut gh = game(flat(None));
+    gh.step(b("J"), &NoScripts);
+    let vy1 = gh.state.player.vy;
+    gh.step(b("J"), &NoScripts);
+    let g_held = gh.state.player.vy - vy1;
+    in_range("ascent gravity held", g_held, t.ascent_gravity_held_subpx);
+
+    // Released ascent gravity
+    let mut gc = game(flat(None));
+    gc.step(b("J"), &NoScripts);
+    let vy_cut_0 = gc.state.player.vy;
+    gc.step(Buttons::NONE, &NoScripts);
+    let g_cut = gc.state.player.vy - vy_cut_0;
+    in_range("ascent gravity cut", g_cut, t.ascent_gravity_cut_subpx);
+
+    // Descent gravity & terminal velocity walking off a ledge: jump released vs jump held
+    let measure_ledge_fall = |hold_jump_in_air: bool| -> (i32, i32) {
+        let mut gf = game(flat(Some(14)));
+        let mut g_down = 0;
+        let mut max_vy = 0;
+        let mut prev_vy = 0;
+        let mut airborne_frames = 0;
+        for _ in 0..180 {
+            let input = if !gf.state.player.on_ground && airborne_frames > 0 && hold_jump_in_air {
+                b("RJ")
+            } else {
+                b("R")
+            };
+            gf.step(input, &NoScripts);
+            if !gf.state.player.on_ground {
+                airborne_frames += 1;
+                let vy = gf.state.player.vy;
+                let cap = if hold_jump_in_air {
+                    feel().max_fall_held
+                } else {
+                    feel().max_fall
+                };
+                if g_down == 0 && airborne_frames >= 3 && prev_vy > 0 && vy < cap {
+                    g_down = vy - prev_vy;
+                }
+                max_vy = max_vy.max(vy);
+                prev_vy = vy;
+            }
+        }
+        (g_down, max_vy)
+    };
+
+    let (g_down_rel, max_vy_rel) = measure_ledge_fall(false);
+    let (g_down_held, max_vy_held) = measure_ledge_fall(true);
+    in_range(
+        "descent gravity released",
+        g_down_rel,
+        t.descent_gravity_released_subpx,
+    );
+    in_range(
+        "descent gravity held",
+        g_down_held,
+        t.descent_gravity_held_subpx,
+    );
+    in_range(
+        "terminal fall released",
+        max_vy_rel,
+        t.terminal_fall_released_subpx,
+    );
+    in_range(
+        "terminal fall held",
+        max_vy_held,
+        t.terminal_fall_held_subpx,
+    );
+    assert!(
+        g_down_held < g_down_rel,
+        "holding jump should reduce fall gravity ({g_down_held} vs {g_down_rel})"
+    );
+    assert!(
+        max_vy_held < max_vy_rel,
+        "holding jump should reduce terminal fall speed ({max_vy_held} vs {max_vy_rel})"
+    );
+
+    // Same jump peak: holding jump through descent should produce a longer, floatier fall than releasing at apex.
+    let held_arc = jump_arc(&mut game(flat(None)), 80, "");
+    let released_arc = jump_arc(&mut game(flat(None)), 29, "");
+    assert_eq!(held_arc.height_px, released_arc.height_px);
+    assert!(
+        held_arc.air_frames >= released_arc.air_frames + 4,
+        "holding jump while falling should extend airtime ({} vs {})",
+        held_arc.air_frames,
+        released_arc.air_frames
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 8. Coyote time & buffered jump
+// ---------------------------------------------------------------------------
+
 /// Walk off a ledge, wait `after` frames in the air, press jump: did it jump?
 fn jump_after_ledge(after: u32) -> bool {
-    let ledge = 10;
+    let ledge = 12;
     let mut g = game(flat(Some(ledge)));
     let edge = (ledge as i32 * TILE_PX) * SUB;
     while g.state.player.on_ground {
@@ -205,8 +605,6 @@ fn coyote_time() {
 fn buffered_jump() {
     let t = targets();
     let mut g = game(flat(None));
-    // Jump, then on the way down press jump again shortly before landing.
-    // First find the landing frame of a plain full jump.
     let mut probe = Game::with_state(g.level.clone(), g.feel.clone(), g.state.clone());
     let mut land = 0;
     for i in 0..200 {
@@ -229,6 +627,203 @@ fn buffered_jump() {
         g.state.player.vy < 0,
         "buffered press should jump right after landing"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 9. Camera follow, deadzone, hysteresis & vertical stability
+// ---------------------------------------------------------------------------
+
+#[test]
+fn camera_behavior() {
+    let t = targets();
+    let mut g = game(flat(None));
+
+    // Run right until camera is well away from the left border and settled.
+    for _ in 0..120 {
+        g.step(b("RX"), &NoScripts);
+    }
+    let sx_right = player_screen_x(&g);
+    let lookahead_right = SCREEN_W / 2 - sx_right;
+    in_range(
+        "camera lookahead right",
+        lookahead_right,
+        t.camera_lookahead_px,
+    );
+
+    // Reverse left: camera must stay locked until player crosses the left deadzone edge,
+    // then pan smoothly at catch-up speed to left look-ahead.
+    let mut left_trigger_sx = None;
+    let mut max_pan_subpx = 0;
+    let mut prev_cam = g.state.cam_x;
+    for _ in 0..70 {
+        let sx_before = player_screen_x(&g);
+        g.step(b("LX"), &NoScripts);
+        let dcam = g.state.cam_x - prev_cam;
+        if left_trigger_sx.is_none() && dcam < 0 {
+            left_trigger_sx = Some(sx_before);
+        }
+        max_pan_subpx = max_pan_subpx.max(dcam.abs());
+        prev_cam = g.state.cam_x;
+    }
+    let left_trig = left_trigger_sx.expect("camera should eventually pan left");
+    let sx_left = player_screen_x(&g);
+    let lookahead_left = sx_left - SCREEN_W / 2;
+    in_range(
+        "camera lookahead left",
+        lookahead_left,
+        t.camera_lookahead_px,
+    );
+    in_range(
+        "camera turnaround hysteresis",
+        sx_right - left_trig,
+        t.camera_turnaround_hysteresis_px,
+    );
+    in_range(
+        "camera catchup pan speed",
+        max_pan_subpx,
+        t.camera_catchup_speed_subpx,
+    );
+
+    // Reverse right again to measure the right trigger and total deadzone width.
+    let mut right_trigger_sx = None;
+    prev_cam = g.state.cam_x;
+    for _ in 0..80 {
+        let sx_before = player_screen_x(&g);
+        g.step(b("RX"), &NoScripts);
+        if right_trigger_sx.is_none() && g.state.cam_x > prev_cam {
+            right_trigger_sx = Some(sx_before);
+        }
+        prev_cam = g.state.cam_x;
+    }
+    let right_trig = right_trigger_sx.expect("camera should eventually pan right");
+    in_range(
+        "camera horizontal deadzone width",
+        right_trig - left_trig,
+        t.camera_deadzone_width_px,
+    );
+
+    // Normal full jump in a tall arena should keep vertical camera calm.
+    let mut gt = game(tall_flat());
+    let cam_y0 = gt.state.cam_y;
+    let mut max_vshift = 0;
+    for i in 0..70 {
+        gt.step(if i < 40 { b("J") } else { Buttons::NONE }, &NoScripts);
+        max_vshift = max_vshift.max((gt.state.cam_y - cam_y0).abs() / SUB);
+    }
+    in_range(
+        "camera normal jump vertical shift",
+        max_vshift,
+        t.camera_jump_vert_shift_px,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 10. Enemy stomp bounce (jump released vs held)
+// ---------------------------------------------------------------------------
+
+/// Flat arena with a stompable enemy directly beneath a slightly elevated player start.
+fn stomp_arena() -> Arc<Level> {
+    let w = 40;
+    let mut rows = vec![".".repeat(w); 24];
+    rows[17].replace_range(10..11, "P");
+    rows[21].replace_range(10..11, "e");
+    rows[22] = "#".repeat(w);
+    rows[23] = "#".repeat(w);
+    let level_ron = format!(
+        "(id: \"stomp\", name: \"Stomp\", legend: {{ 'e': \"dummy\" }}, rows: [{}])",
+        rows.iter()
+            .map(|r| format!("{r:?}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let entities_ron = "{ \"dummy\": (script: \"dummy\", w: 14, h: 14) }";
+    Arc::new(Level::parse(&level_ron, entities_ron).unwrap())
+}
+
+#[test]
+fn stomp_bounce() {
+    let t = targets();
+
+    let measure = |hold_on_stomp: bool, extra_hold_frames: u32| -> (i32, i32) {
+        let mut g = Game::new(stomp_arena(), feel(), 0, &NoScripts);
+        let mut stomp_y = None;
+        let mut best_y = i32::MAX;
+        let mut ascent_frames = 0;
+        let mut held_left = extra_hold_frames;
+
+        for _ in 0..120 {
+            let input = if stomp_y.is_none() {
+                // Fall straight onto the enemy; hold jump just before contact when testing held stomp.
+                if hold_on_stomp && g.state.player.vy > 0 {
+                    b("J")
+                } else {
+                    Buttons::NONE
+                }
+            } else if held_left > 0 {
+                held_left -= 1;
+                b("J")
+            } else {
+                Buttons::NONE
+            };
+
+            let had_enemy = !g.state.entities.is_empty();
+            g.step(input, &NoScripts);
+
+            if stomp_y.is_none() && had_enemy && g.state.entities.is_empty() {
+                assert!(g.state.player.vy < 0, "stomp should bounce player upward");
+                stomp_y = Some(g.state.player.y);
+                best_y = g.state.player.y;
+                continue;
+            }
+            if stomp_y.is_some() {
+                if g.state.player.y < best_y {
+                    best_y = g.state.player.y;
+                    ascent_frames += 1;
+                } else if g.state.player.vy >= 0 {
+                    break;
+                }
+            }
+        }
+        let sy = stomp_y.expect("player should stomp the enemy");
+        ((sy - best_y) / SUB, ascent_frames)
+    };
+
+    let (rel_h, rel_asc) = measure(false, 0);
+    let (h1_h, _) = measure(true, 1);
+    let (h8_h, _) = measure(true, 8);
+    let (full_h, full_asc) = measure(true, 60);
+
+    in_range(
+        "stomp bounce released height",
+        rel_h,
+        t.stomp_bounce_released_px,
+    );
+    in_range(
+        "stomp bounce released ascent",
+        rel_asc,
+        t.stomp_bounce_released_ascent_frames,
+    );
+    in_range(
+        "stomp bounce held 1f height",
+        h1_h,
+        t.stomp_bounce_held_1f_px,
+    );
+    in_range(
+        "stomp bounce held 8f height",
+        h8_h,
+        t.stomp_bounce_held_8f_px,
+    );
+    in_range(
+        "stomp bounce held full height",
+        full_h,
+        t.stomp_bounce_held_full_px,
+    );
+    in_range(
+        "stomp bounce held full ascent",
+        full_asc,
+        t.stomp_bounce_held_ascent_frames,
+    );
+    assert!(rel_h < h1_h && h1_h < h8_h && h8_h < full_h);
 }
 
 #[test]

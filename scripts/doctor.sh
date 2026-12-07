@@ -17,14 +17,14 @@ pkg() { if [ "$(uname)" = Darwin ]; then echo "brew install $1"; else echo "sudo
 tool() { if have "$1"; then ok "$1"; else bad "$1 not found" "$2"; fi; }
 
 build() {
-	echo "build: compile, test, format and lint (cargo test, the bot, the ns CLI)"
+	echo "build: compile, test, format and lint (cargo test, the bot, superluna-cli)"
 	tool cargo "install Rust: https://rustup.rs"
 	if cargo fmt --version >/dev/null 2>&1; then ok "cargo fmt"; else bad "cargo fmt missing" "rustup component add rustfmt"; fi
 	if cargo clippy --version >/dev/null 2>&1; then ok "cargo clippy"; else bad "cargo clippy missing" "rustup component add clippy"; fi
 }
 
 play() {
-	echo "play: run the desktop game (cargo run -p ns-frontend)"
+	echo "play: run the desktop game (cargo run -p superluna-frontend)"
 	if [ "$(uname)" = Darwin ]; then
 		ok "macOS needs no extra libraries"
 	elif ! have pkg-config; then

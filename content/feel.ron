@@ -1,24 +1,47 @@
-// The feel spec. Authored for this game; tune by playing it.
-// Units: SUB = 256 sub-pixels per pixel; speeds per frame; accelerations per frame per frame; 60 fps.
-// Measurable consequences are pinned in feel_targets.ron and checked by `cargo test`.
+// The feel spec. Authored for this game; edit and press F2 in desktop play to hot-reload.
+// Units: SUB = 256 sub-pixels per pixel; speeds per frame; accelerations per frame^2; 60 fps.
+// Measurable consequences are pinned in feel_targets.ron and enforced by `cargo test`.
 (
-    walk_max: 384,        // 1.5 px/frame
-    run_max: 640,         // 2.5 px/frame
-    walk_accel: 16,
-    run_accel: 20,
-    air_accel: 14,
-    release_decel: 12,
-    skid_decel: 40,
-    gravity_held: 42,     // rising with jump held
-    gravity: 112,
-    max_fall: 1088,       // 4.25 px/frame
-    jump_velocity: 1152,  // 4.5 px/frame
-    jump_run_bonus: 160,  // added at full run speed
+    // Ground speed tiers & momentum buildup.
+    // Holding run at >= run_max charges sprint_charge up to sprint_charge_frames, then ramps to sprint_max.
+    walk_max: 328,            // 1.28 px/frame
+    run_max: 592,             // 2.31 px/frame
+    sprint_max: 756,          // 2.95 px/frame
+    walk_accel: 20,
+    run_accel: 25,
+    sprint_accel: 14,
+    sprint_charge_frames: 52,
+
+    // Air steering & ground stopping.
+    // air_decel brakes opposite-direction horizontal velocity in midair; neutral air preserves momentum.
+    air_accel: 22,
+    air_decel: 62,
+    release_decel: 18,
+    skid_decel: 66,
+
+    // Vertical gravity & jump arcs.
+    // Holding jump applies gravity_held and max_fall_held throughout the air (rising, falling, and ledge drops).
+    gravity_held: 43,         // ~0.168 px/frame^2
+    gravity: 90,              // ~0.352 px/frame^2
+    max_fall_held: 1072,      // 4.19 px/frame
+    max_fall: 1136,           // 4.44 px/frame
+    jump_velocity: 1232,      // 4.81 px/frame
+    jump_run_bonus: 160,      // linear bonus up to sprint_max
+
+    // Input forgiveness & enemy stomp bounces.
+    // Holding jump on stomp contact uses stomp_bounce_held; releasing gives the short stomp_bounce hop.
     coyote_frames: 5,
     buffer_frames: 6,
-    stomp_bounce: 1024,
+    stomp_bounce: 800,        // 3.125 px/frame (jump released)
+    stomp_bounce_held: 1384,  // 5.41 px/frame (jump held)
+
+    // Player hitbox (pixels).
     player_w: 12,
     player_h: 24,
-    camera_lead: 32,
-    camera_speed: 768,
+
+    // Camera follow & turnaround hysteresis.
+    // Camera keeps look-ahead of camera_lead px and stays locked across +/-camera_deadzone px on reversal.
+    camera_lead: 14,
+    camera_deadzone: 34,
+    camera_speed: 1152,       // 4.5 px/frame max catch-up pan
 )

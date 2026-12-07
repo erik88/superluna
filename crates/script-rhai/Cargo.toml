@@ -1,5 +1,5 @@
 [package]
-name = "ns-script-rhai"
+name = "superluna-script-rhai"
 description = "Rhai scripting backend (integer-only, no clock, sandboxed)"
 version.workspace = true
 edition.workspace = true
@@ -8,4 +8,4 @@ publish.workspace = true
 
 [dependencies]
 rhai.workspace = true
-ns-script-api.workspace = true
+superluna-script-api.workspace = true

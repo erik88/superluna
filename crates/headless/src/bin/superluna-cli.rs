@@ -1,24 +1,32 @@
-//! `ns`: headless command line for agents and CI.
+//! `superluna-cli`: headless command line for agents and CI.
 //!
 //! ```text
-//! ns serve  [--content DIR]                  JSON-lines protocol on stdin/stdout (see protocol.rs)
-//! ns check  [--content DIR]                  every level must have a passing replay
-//! ns replay FILE [--content DIR]             verify one replay
-//! ns record LEVEL INPUTS [--seed N] [--content DIR] [--out FILE]
-//!                                            play run-length inputs, print or write the replay
-//! ns view   LEVEL [INPUTS] [--content DIR]   print the screen as text after INPUTS
+//! superluna-cli serve   [--content DIR]                  JSON-lines protocol on stdin/stdout (see protocol.rs)
+//! superluna-cli check   [--content DIR]                  every level must have a passing replay
+//! superluna-cli replay  FILE [--content DIR]             verify one replay
+//! superluna-cli record  LEVEL INPUTS [--seed N] [--content DIR] [--out FILE]
+//!                                                        play run-length inputs, print or write the replay
+//! superluna-cli view    LEVEL [INPUTS] [--content DIR]   print the screen as text after INPUTS
+//! superluna-cli measure SCENARIO [INPUTS] [--seed N] [--content DIR] [--out FILE]
+//!                                                        emit per-frame CSV (frame,x,feet_y,vx,vy,on_ground,cam_x,cam_y)
+//! superluna-cli render  SCENARIO [INPUTS] --out DIR [--truth-csv FILE] [--seed N] [--content DIR]
+//!                                                        render PNG frames (and optional ground-truth CSV)
 //! ```
 
-use ns_core::{Game, Status};
-use ns_headless::{Content, Replay, Session, ascii_view, parse_inputs};
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::process::ExitCode;
+use superluna_core::{Game, Status};
+use superluna_headless::{
+    Content, Replay, Session, ascii_view, format_csv, parse_inputs, run_measure, run_render,
+};
 
 struct Args {
     positional: Vec<String>,
     content: String,
     seed: u64,
     out: Option<String>,
+    truth_csv: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -27,6 +35,7 @@ fn parse_args() -> Result<Args, String> {
         content: "content".into(),
         seed: 0,
         out: None,
+        truth_csv: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -39,7 +48,8 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| "bad --seed")?
             }
-            "--out" => a.out = Some(it.next().ok_or("--out needs a file")?),
+            "--out" => a.out = Some(it.next().ok_or("--out needs a path")?),
+            "--truth-csv" => a.truth_csv = Some(it.next().ok_or("--truth-csv needs a file")?),
             "-h" | "--help" => {
                 a.positional = vec!["help".into()];
                 return Ok(a);
@@ -53,10 +63,10 @@ fn parse_args() -> Result<Args, String> {
 fn run() -> Result<bool, String> {
     let args = parse_args()?;
     let pos: Vec<&str> = args.positional.iter().map(String::as_str).collect();
-    let usage = include_str!("ns.rs")
+    let usage = include_str!("superluna-cli.rs")
         .lines()
         .skip(3)
-        .take(8)
+        .take(12)
         .map(|l| l.trim_start_matches("//! "))
         .collect::<Vec<_>>()
         .join("\n");
@@ -155,6 +165,34 @@ fn run() -> Result<bool, String> {
                 println!("{row}");
             }
             println!("frame {} {:?}", g.state.frame, g.state.status);
+            Ok(true)
+        }
+        ("measure", [target, rest @ ..]) if rest.len() <= 1 => {
+            let rows = run_measure(&content, target, rest.first().copied(), args.seed)?;
+            let csv = format_csv(&rows);
+            match &args.out {
+                Some(path) => {
+                    std::fs::write(path, csv).map_err(|e| format!("{path}: {e}"))?;
+                    eprintln!("wrote {} rows to {path}", rows.len());
+                }
+                None => print!("{csv}"),
+            }
+            Ok(true)
+        }
+        ("render", [target, rest @ ..]) if rest.len() <= 1 => {
+            let out_dir = args
+                .out
+                .as_deref()
+                .ok_or("render requires --out DIR for PNG frames")?;
+            let count = run_render(
+                &content,
+                target,
+                rest.first().copied(),
+                args.seed,
+                Path::new(out_dir),
+                args.truth_csv.as_deref().map(Path::new),
+            )?;
+            eprintln!("rendered {count} frames to {out_dir}");
             Ok(true)
         }
         _ => Err(format!("unknown command or wrong arguments\n\n{usage}")),

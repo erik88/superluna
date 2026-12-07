@@ -1,5 +1,5 @@
 [package]
-name = "ns-bot"
+name = "superluna-bot"
 description = "Searches for inputs that complete a level and writes the replay"
 version.workspace = true
 edition.workspace = true
@@ -7,5 +7,5 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-ns-core.workspace = true
-ns-headless.workspace = true
+superluna-core.workspace = true
+superluna-headless.workspace = true

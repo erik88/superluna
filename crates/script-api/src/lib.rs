@@ -1,7 +1,8 @@
 //! The boundary between the simulation and any scripting language.
 //!
 //! Rules every backend must follow (see the project plan):
-//! 1. Scripts only provide handlers (`on_spawn`, `on_tick`, `on_event`); they never call each other.
+//! 1. Scripts only provide handlers (`on_spawn`, `on_tick`, `on_stomp`, `on_touch`, `on_release`,
+//!    `on_event`); they never call each other.
 //! 2. Handlers receive a read-only [`HookInput`] and return [`Command`]s. The core applies them in a
 //!    fixed order, so the language that produced them does not matter.
 //! 3. Persistent script state lives in engine-owned `vars`, never in interpreter globals.
@@ -23,6 +24,12 @@ pub const TILE_PX: i32 = 16;
 pub enum Hook {
     Spawn,
     Tick,
+    /// Player stomped this entity from above.
+    Stomp,
+    /// Player touched this entity without stomping it.
+    Touch,
+    /// Player released this entity after carrying it.
+    Release,
     /// An event emitted (by any entity) during the previous frame.
     Event(String),
 }
@@ -32,6 +39,9 @@ impl Hook {
         match self {
             Hook::Spawn => "on_spawn",
             Hook::Tick => "on_tick",
+            Hook::Stomp => "on_stomp",
+            Hook::Touch => "on_touch",
+            Hook::Release => "on_release",
             Hook::Event(_) => "on_event",
         }
     }
@@ -65,6 +75,13 @@ pub struct PlayerView {
     pub h: i32,
     pub vx: i32,
     pub vy: i32,
+    /// -1 left, 1 right.
+    pub facing: i32,
+    pub holding_run: bool,
+    pub holding_up: bool,
+    pub holding_down: bool,
+    /// Entity id currently carried by the player, or 0 if none.
+    pub carrying: u32,
 }
 
 /// Everything a handler may read.
@@ -94,6 +111,10 @@ pub enum Command {
     Emit(String),
     /// Remove this entity from the level.
     Remove,
+    /// Damage the player.
+    HurtPlayer,
+    /// Have the player pick up and carry this entity (ignored if already carrying one).
+    Carry,
 }
 
 /// A scripting language implementation.
@@ -101,6 +122,12 @@ pub enum Command {
 /// Implementations hold only compiled code, never game state, so they can be shared and the
 /// simulation stays fully serializable.
 pub trait ScriptBackend {
+    /// Whether `script_id` defines a handler for `hook`. Used for interaction hooks (`on_stomp`,
+    /// `on_touch`) that fall back to default engine behavior when omitted.
+    fn has_handler(&self, _script_id: &str, _hook: &Hook) -> bool {
+        false
+    }
+
     /// Run `hook` for the script `script_id`. A missing handler is not an error: return no commands.
     fn call(
         &self,

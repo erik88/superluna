@@ -1,5 +1,5 @@
-use ns_core::{Game, SCREEN_H, SCREEN_W, SUB, TILE_PX, Tile};
 use serde_json::{Value, json};
+use superluna_core::{Game, SCREEN_H, SCREEN_W, SUB, TILE_PX, Tile};
 
 /// The state as agents see it. Positions in pixels (top-left of hitbox), speeds in sub-pixels.
 pub fn observe(game: &Game, ascii: bool) -> Value {
@@ -22,7 +22,7 @@ pub fn observe(game: &Game, ascii: bool) -> Value {
         "level": { "id": game.level.id, "width": game.level.width_px(), "height": game.level.height_px() },
         "player": {
             "x": p.x.div_euclid(SUB), "y": p.y.div_euclid(SUB), "w": game.feel.player_w, "h": game.feel.player_h,
-            "vx": p.vx, "vy": p.vy, "on_ground": p.on_ground, "facing": p.facing,
+            "vx": p.vx, "vy": p.vy, "on_ground": p.on_ground, "facing": p.facing, "carrying": p.carrying,
         },
         "entities": entities,
         "camera": { "x": s.cam_x.div_euclid(SUB), "y": s.cam_y.div_euclid(SUB) },

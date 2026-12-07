@@ -1,10 +1,10 @@
 use crate::{Buttons, Feel, Level, SCREEN_H, SCREEN_W, TILE, Tile, fnv1a};
-use ns_script_api::{
-    Command, EntityView, Hook, HookInput, PlayerView, SUB, ScriptBackend, WorldQuery,
-};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use superluna_script_api::{
+    Command, EntityView, Hook, HookInput, PlayerView, SUB, ScriptBackend, WorldQuery,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
@@ -23,10 +23,16 @@ pub struct Player {
     pub on_ground: bool,
     /// -1 left, 1 right.
     pub facing: i32,
-    /// Rising from a jump (gravity is lower while jump is held).
-    pub jumping: bool,
     pub coyote: u8,
     pub buffer: u8,
+    /// Momentum buildup while holding run at full speed (reaches `sprint_charge_frames` to sprint).
+    pub sprint_charge: u8,
+    /// Entity id currently carried by the player, if any.
+    #[serde(default)]
+    pub carrying: Option<u32>,
+    /// Remaining frames of the 8-frame carry turnaround crossover after flipping direction.
+    #[serde(default)]
+    pub carry_turn: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +64,8 @@ pub struct State {
     /// Camera top-left, sub-pixels.
     pub cam_x: i32,
     pub cam_y: i32,
+    /// Camera horizontal follow direction (-1 left, 1 right), latched with hysteresis.
+    pub cam_dir: i32,
     pub prev_buttons: Buttons,
     /// Script errors (most recent last, capped), so agents and CI can see them.
     pub script_errors: Vec<String>,
@@ -154,6 +162,79 @@ fn overlaps(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
     a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
 
+fn box_hits_solid(level: &Level, x: i32, y: i32, w: i32, h: i32) -> bool {
+    let cols = x.div_euclid(TILE)..=(x + w - 1).div_euclid(TILE);
+    let rows = y.div_euclid(TILE)..=(y + h - 1).div_euclid(TILE);
+    for r in rows {
+        for c in cols.clone() {
+            if level.tile(c, r) == Tile::Solid {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Duration (frames) for a carried entity to cross over when the player flips direction.
+const CARRY_TURN_FRAMES: u8 = 8;
+
+/// Target position of an entity while carried in front of the player.
+fn carry_pos(p: &Player, pw: i32, ph: i32, ew: i32, eh: i32, use_turn: bool) -> (i32, i32) {
+    let dir = if p.facing >= 0 { 1 } else { -1 };
+    let full_offset = (pw + ew) / 2 - 2 * SUB;
+    let offset = if use_turn && p.carry_turn > 0 {
+        // First 4 frames stay halfway on the previous side, next 4 frames halfway on the new side.
+        let half = full_offset / 2;
+        if p.carry_turn > CARRY_TURN_FRAMES / 2 {
+            -dir * half
+        } else {
+            dir * half
+        }
+    } else {
+        dir * full_offset
+    };
+    let x = p.x + (pw - ew) / 2 + offset;
+    let y = p.y + ph - eh - SUB;
+    (x, y)
+}
+
+/// Safe release position for a carried entity, clamping away from solid walls so it never embeds.
+fn resolve_release_pos(
+    level: &Level,
+    p: &Player,
+    pw: i32,
+    ph: i32,
+    ew: i32,
+    eh: i32,
+    gentle: bool,
+) -> (i32, i32) {
+    let (tx, ty) = if gentle {
+        let x = if p.facing >= 0 { p.x + pw } else { p.x - ew };
+        let y = if p.on_ground {
+            p.y + ph - eh
+        } else {
+            p.y + ph - eh - 2 * SUB
+        };
+        (x, y)
+    } else {
+        carry_pos(p, pw, ph, ew, eh, false)
+    };
+    if !box_hits_solid(level, tx, ty, ew, eh) {
+        return (tx, ty);
+    }
+    let clamped = if p.facing >= 0 {
+        let col = (tx + ew - 1).div_euclid(TILE);
+        col * TILE - ew
+    } else {
+        let col = tx.div_euclid(TILE);
+        (col + 1) * TILE
+    };
+    if !box_hits_solid(level, clamped, ty, ew, eh) {
+        return (clamped, ty);
+    }
+    (p.x + (pw - ew) / 2, p.y + ph - eh)
+}
+
 const MAX_SCRIPT_ERRORS: usize = 16;
 
 impl Game {
@@ -166,9 +247,11 @@ impl Game {
             vy: 0,
             on_ground: false,
             facing: 1,
-            jumping: false,
             coyote: 0,
             buffer: 0,
+            sprint_charge: 0,
+            carrying: None,
+            carry_turn: 0,
         };
         let entities = level
             .spawns
@@ -202,11 +285,12 @@ impl Game {
                 pending_events: Vec::new(),
                 cam_x: 0,
                 cam_y: 0,
+                cam_dir: 1,
                 prev_buttons: Buttons::NONE,
                 script_errors: Vec::new(),
             },
         };
-        let (cx, cy) = game.camera_target();
+        let (cx, cy) = game.initial_camera();
         game.state.cam_x = cx;
         game.state.cam_y = cy;
         let mut events = Vec::new();
@@ -238,8 +322,12 @@ impl Game {
         let prev_bottom = self.state.player.y + self.feel.player_h * SUB;
         self.step_player(buttons);
         self.state.prev_buttons = buttons;
+        let carry_events = self.step_carry(buttons, scripts);
         self.step_entities(scripts);
-        self.interact(buttons, prev_bottom);
+        if !carry_events.is_empty() {
+            self.state.pending_events.extend(carry_events);
+        }
+        self.interact(buttons, prev_bottom, scripts);
         self.check_status();
         self.step_camera();
         self.state.frame += 1;
@@ -250,26 +338,63 @@ impl Game {
         let p = &mut self.state.player;
         let dir = b.dir_x();
         let running = b.has(Buttons::RUN);
-        let max = if running { f.run_max } else { f.walk_max };
         if dir != 0 {
+            if p.carrying.is_some() && dir != p.facing {
+                p.carry_turn = CARRY_TURN_FRAMES;
+            }
             p.facing = dir;
         }
+
+        // Sprint momentum charges on the ground while holding run at full run speed,
+        // carries through jumps, and resets when skidding.
+        if p.on_ground {
+            let skidding = dir != 0 && p.vx * dir < 0;
+            if running && !skidding && dir != 0 && p.vx.abs() >= f.run_max {
+                p.sprint_charge = p
+                    .sprint_charge
+                    .saturating_add(1)
+                    .min(f.sprint_charge_frames);
+            } else if skidding {
+                p.sprint_charge = 0;
+            } else {
+                p.sprint_charge = p.sprint_charge.saturating_sub(1);
+            }
+        }
+        let sprinting = running && p.sprint_charge >= f.sprint_charge_frames;
+        let max = if sprinting {
+            f.sprint_max
+        } else if running {
+            f.run_max
+        } else {
+            f.walk_max
+        };
 
         // Horizontal speed.
         if p.on_ground {
             if dir != 0 && p.vx * dir < 0 {
                 p.vx += dir * f.skid_decel;
             } else if dir != 0 && p.vx * dir <= max {
-                let accel = if running { f.run_accel } else { f.walk_accel };
+                let accel = if sprinting && p.vx.abs() >= f.run_max {
+                    f.sprint_accel
+                } else if running {
+                    f.run_accel
+                } else {
+                    f.walk_accel
+                };
                 p.vx = (p.vx + dir * accel).clamp(-max, max);
             } else if dir != 0 {
                 p.vx = approach(p.vx, dir * max, f.release_decel);
             } else {
                 p.vx = approach(p.vx, 0, f.release_decel);
             }
-        } else if dir != 0 && p.vx * dir < max {
-            // In the air you can steer but never lose momentum above your top speed.
-            p.vx = (p.vx + dir * f.air_accel).clamp(-max, max);
+        } else if dir != 0 {
+            if p.vx * dir < 0 {
+                // Crisp midair braking when steering against current horizontal velocity.
+                p.vx += dir * f.air_decel;
+            } else if p.vx * dir < max {
+                // In the air you can steer but never lose momentum above your top speed.
+                p.vx = (p.vx + dir * f.air_accel).clamp(-max, max);
+            }
         }
 
         // Jump, with a short input buffer and coyote time.
@@ -278,23 +403,19 @@ impl Game {
             p.buffer = f.buffer_frames.saturating_add(1);
         }
         if p.buffer > 0 && (p.on_ground || p.coyote > 0) {
-            p.vy = -(f.jump_velocity + f.jump_run_bonus * p.vx.abs() / f.run_max);
-            p.jumping = true;
+            let speed_bonus = f.jump_run_bonus * p.vx.abs().min(f.sprint_max) / f.sprint_max.max(1);
+            p.vy = -(f.jump_velocity + speed_bonus);
             p.buffer = 0;
             p.coyote = 0;
             p.on_ground = false;
         }
 
-        // Gravity: lighter while rising with jump held, so jump height depends on hold time.
-        let g = if p.jumping && p.vy < 0 && b.has(Buttons::JUMP) {
-            f.gravity_held
-        } else {
-            f.gravity
-        };
-        p.vy = (p.vy + g).min(f.max_fall);
-        if p.vy >= 0 {
-            p.jumping = false;
-        }
+        // Gravity & terminal fall speed: holding jump gives lighter gravity and slightly lower
+        // terminal fall speed throughout the air (both rising and falling).
+        let held = b.has(Buttons::JUMP);
+        let g = if held { f.gravity_held } else { f.gravity };
+        let cap = if held { f.max_fall_held } else { f.max_fall };
+        p.vy = (p.vy + g).min(cap);
 
         let (w, h) = (f.player_w * SUB, f.player_h * SUB);
         let c = move_body(&self.level, &mut p.x, &mut p.y, w, h, &mut p.vx, &mut p.vy);
@@ -305,6 +426,89 @@ impl Game {
             p.coyote.saturating_sub(1)
         };
         p.buffer = p.buffer.saturating_sub(1);
+    }
+
+    fn sync_carried(&mut self) {
+        let Some(id) = self.state.player.carrying else {
+            return;
+        };
+        let Some(e) = self.state.entities.iter_mut().find(|e| e.id == id) else {
+            self.state.player.carrying = None;
+            return;
+        };
+        let def = &self.level.defs[&e.kind];
+        let (x, y) = carry_pos(
+            &self.state.player,
+            self.feel.player_w * SUB,
+            self.feel.player_h * SUB,
+            def.w * SUB,
+            def.h * SUB,
+            true,
+        );
+        e.x = x;
+        e.y = y;
+        e.vx = 0;
+        e.vy = 0;
+        e.on_ground = false;
+        e.hit_wall_left = false;
+        e.hit_wall_right = false;
+    }
+
+    fn step_carry(&mut self, buttons: Buttons, scripts: &dyn ScriptBackend) -> Vec<String> {
+        let Some(id) = self.state.player.carrying else {
+            return Vec::new();
+        };
+        let Some(idx) = self.state.entities.iter().position(|e| e.id == id) else {
+            self.state.player.carrying = None;
+            return Vec::new();
+        };
+        if buttons.has(Buttons::RUN) {
+            self.sync_carried();
+            self.state.player.carry_turn = self.state.player.carry_turn.saturating_sub(1);
+            return Vec::new();
+        }
+        // Run button released: drop or kick the carried entity.
+        let gentle = buttons.has(Buttons::DOWN);
+        let (ew, eh) = {
+            let def = &self.level.defs[&self.state.entities[idx].kind];
+            (def.w * SUB, def.h * SUB)
+        };
+        let (rx, ry) = resolve_release_pos(
+            &self.level,
+            &self.state.player,
+            self.feel.player_w * SUB,
+            self.feel.player_h * SUB,
+            ew,
+            eh,
+            gentle,
+        );
+        self.state.player.carrying = None;
+        self.state.player.carry_turn = 0;
+        {
+            let e = &mut self.state.entities[idx];
+            e.x = rx;
+            e.y = ry;
+            e.vx = 0;
+            e.vy = 0;
+            e.on_ground = false;
+            e.hit_wall_left = false;
+            e.hit_wall_right = false;
+        }
+        let mut emitted = Vec::new();
+        self.run_hook(idx, &Hook::Release, scripts, &mut emitted);
+        emitted
+    }
+
+    fn retain_entities(&mut self) {
+        self.state
+            .entities
+            .retain(|e| !e.vars.contains_key(REMOVED));
+        if let Some(id) = self.state.player.carrying
+            && !self.state.entities.iter().any(|e| e.id == id)
+        {
+            self.state.player.carrying = None;
+            self.state.player.carry_turn = 0;
+        }
     }
 
     fn step_entities(&mut self, scripts: &dyn ScriptBackend) {
@@ -318,11 +522,21 @@ impl Game {
             if self.state.entities[i].vars.contains_key(REMOVED) {
                 continue;
             }
+            if self.state.player.carrying == Some(self.state.entities[i].id) {
+                self.sync_carried();
+                continue;
+            }
             let def = &self.level.defs[&self.state.entities[i].kind];
-            let (w, h, gravity) = (def.w * SUB, def.h * SUB, def.gravity);
+            let (w, h, gravity, g_accel, max_fall) = (
+                def.w * SUB,
+                def.h * SUB,
+                def.gravity,
+                def.gravity_accel.unwrap_or(self.feel.gravity),
+                def.max_fall.unwrap_or(self.feel.max_fall),
+            );
             let e = &mut self.state.entities[i];
             if gravity {
-                e.vy = (e.vy + self.feel.gravity).min(self.feel.max_fall);
+                e.vy = (e.vy + g_accel).min(max_fall);
             }
             let c = move_body(&self.level, &mut e.x, &mut e.y, w, h, &mut e.vx, &mut e.vy);
             e.on_ground = c.ground;
@@ -332,9 +546,7 @@ impl Game {
                 e.vars.insert(REMOVED.into(), 1);
             }
         }
-        self.state
-            .entities
-            .retain(|e| !e.vars.contains_key(REMOVED));
+        self.retain_entities();
         self.state.pending_events = emitted;
     }
 
@@ -375,24 +587,47 @@ impl Game {
                 h: self.feel.player_h,
                 vx: p.vx,
                 vy: p.vy,
+                facing: p.facing,
+                holding_run: self.state.prev_buttons.has(Buttons::RUN),
+                holding_up: self.state.prev_buttons.has(Buttons::UP),
+                holding_down: self.state.prev_buttons.has(Buttons::DOWN),
+                carrying: p.carrying.unwrap_or(0),
             },
         };
         let world: Arc<dyn WorldQuery> = self.level.clone();
         match scripts.call(&def.script, hook, &input, world) {
             Ok(cmds) => {
-                let e = &mut self.state.entities[i];
-                for cmd in cmds {
-                    match cmd {
-                        Command::SetVx(v) => e.vx = v.clamp(-MAX_SPEED, MAX_SPEED),
-                        Command::SetVy(v) => e.vy = v.clamp(-MAX_SPEED, MAX_SPEED),
-                        Command::SetVar(k, v) => {
-                            e.vars.insert(k, v);
-                        }
-                        Command::Emit(ev) => emitted.push(ev),
-                        Command::Remove => {
-                            e.vars.insert(REMOVED.into(), 1);
+                let mut picked_up = false;
+                {
+                    let status = &mut self.state.status;
+                    let carrying = &mut self.state.player.carrying;
+                    let e = &mut self.state.entities[i];
+                    for cmd in cmds {
+                        match cmd {
+                            Command::SetVx(v) => e.vx = v.clamp(-MAX_SPEED, MAX_SPEED),
+                            Command::SetVy(v) => e.vy = v.clamp(-MAX_SPEED, MAX_SPEED),
+                            Command::SetVar(k, v) => {
+                                e.vars.insert(k, v);
+                            }
+                            Command::Emit(ev) => emitted.push(ev),
+                            Command::Remove => {
+                                e.vars.insert(REMOVED.into(), 1);
+                            }
+                            Command::HurtPlayer => {
+                                *status = Status::Dead;
+                            }
+                            Command::Carry => {
+                                if carrying.is_none() {
+                                    *carrying = Some(e.id);
+                                    picked_up = true;
+                                }
+                            }
                         }
                     }
+                }
+                if picked_up {
+                    self.state.player.carry_turn = 0;
+                    self.sync_carried();
                 }
             }
             Err(msg) => {
@@ -411,33 +646,69 @@ impl Game {
         }
     }
 
-    fn interact(&mut self, b: Buttons, prev_bottom: i32) {
-        let f = &*self.feel;
-        let p = &mut self.state.player;
-        let pbox = (p.x, p.y, f.player_w * SUB, f.player_h * SUB);
+    fn interact(&mut self, b: Buttons, prev_bottom: i32, scripts: &dyn ScriptBackend) {
+        let pbox = (
+            self.state.player.x,
+            self.state.player.y,
+            self.feel.player_w * SUB,
+            self.feel.player_h * SUB,
+        );
         let mut stomped = false;
-        for e in &mut self.state.entities {
-            let def = &self.level.defs[&e.kind];
-            if !overlaps(pbox, (e.x, e.y, def.w * SUB, def.h * SUB)) {
+        let mut emitted = Vec::new();
+        for i in 0..self.state.entities.len() {
+            if self.state.player.carrying == Some(self.state.entities[i].id) {
+                continue;
+            }
+            let (ebox, stompable, harmful, script_id) = {
+                let e = &self.state.entities[i];
+                let def = &self.level.defs[&e.kind];
+                (
+                    (e.x, e.y, def.w * SUB, def.h * SUB),
+                    def.stompable,
+                    def.harmful,
+                    def.script.clone(),
+                )
+            };
+            if !overlaps(pbox, ebox) {
                 continue;
             }
             // A stomp: falling, and the player's feet were above the enemy's upper half.
-            if def.stompable && p.vy > 0 && prev_bottom <= e.y + def.h * SUB / 2 {
-                e.vars.insert(REMOVED.into(), 1);
+            if stompable && self.state.player.vy > 0 && prev_bottom <= ebox.1 + ebox.3 / 2 {
+                if scripts.has_handler(&script_id, &Hook::Stomp) {
+                    self.run_hook(i, &Hook::Stomp, scripts, &mut emitted);
+                    if self.state.status == Status::Dead {
+                        break;
+                    }
+                } else {
+                    self.state.entities[i].vars.insert(REMOVED.into(), 1);
+                }
                 stomped = true;
-            } else if def.harmful && !stomped {
-                self.state.status = Status::Dead;
-                return;
+            } else if !stomped {
+                if scripts.has_handler(&script_id, &Hook::Touch) {
+                    self.run_hook(i, &Hook::Touch, scripts, &mut emitted);
+                    if self.state.status == Status::Dead {
+                        break;
+                    }
+                } else if harmful {
+                    self.state.status = Status::Dead;
+                    break;
+                }
             }
         }
-        if stomped {
-            p.vy = -f.stomp_bounce;
-            // Holding jump through a stomp bounces higher, like a jump.
-            p.jumping = b.has(Buttons::JUMP);
-            self.state
-                .entities
-                .retain(|e| !e.vars.contains_key(REMOVED));
+        if !emitted.is_empty() {
+            self.state.pending_events.extend(emitted);
         }
+        if self.state.status == Status::Dead {
+            return;
+        }
+        if stomped {
+            self.state.player.vy = if b.has(Buttons::JUMP) {
+                -self.feel.stomp_bounce_held
+            } else {
+                -self.feel.stomp_bounce
+            };
+        }
+        self.retain_entities();
     }
 
     fn check_status(&mut self) {
@@ -463,10 +734,11 @@ impl Game {
         }
     }
 
-    fn camera_target(&self) -> (i32, i32) {
+    fn initial_camera(&self) -> (i32, i32) {
         let f = &*self.feel;
         let p = &self.state.player;
-        let cx = p.x + f.player_w * SUB / 2 + p.facing * f.camera_lead * SUB - SCREEN_W * SUB / 2;
+        let cx = p.x + f.player_w * SUB / 2 + self.state.cam_dir * f.camera_lead * SUB
+            - SCREEN_W * SUB / 2;
         let cy = p.y + f.player_h * SUB / 2 - SCREEN_H * SUB / 2;
         let max_x = ((self.level.width_px() - SCREEN_W) * SUB).max(0);
         let max_y = ((self.level.height_px() - SCREEN_H) * SUB).max(0);
@@ -474,8 +746,47 @@ impl Game {
     }
 
     fn step_camera(&mut self) {
-        let (tx, ty) = self.camera_target();
-        let s = self.feel.camera_speed;
+        let f = &*self.feel;
+        let p = &self.state.player;
+        let max_x = ((self.level.width_px() - SCREEN_W) * SUB).max(0);
+        let max_y = ((self.level.height_px() - SCREEN_H) * SUB).max(0);
+
+        let px = p.x + f.player_w * SUB / 2;
+        let center_x = self.state.cam_x + SCREEN_W * SUB / 2;
+        let offset_x = px - center_x;
+        let dz_x = f.camera_deadzone * SUB;
+        let lead = f.camera_lead * SUB;
+
+        // Flip horizontal follow direction only after the player crosses the opposite deadzone edge,
+        // avoiding camera jolts during skids and brief turnarounds.
+        if self.state.cam_dir >= 0 && offset_x <= -dz_x && self.state.cam_x > 0 {
+            self.state.cam_dir = -1;
+        } else if self.state.cam_dir < 0 && offset_x >= dz_x && self.state.cam_x < max_x {
+            self.state.cam_dir = 1;
+        }
+
+        let desired_x = px + self.state.cam_dir * lead - SCREEN_W * SUB / 2;
+        let tx = if self.state.cam_dir >= 0 {
+            desired_x.max(self.state.cam_x)
+        } else {
+            desired_x.min(self.state.cam_x)
+        }
+        .clamp(0, max_x);
+
+        // Vertical follow: stay calm during normal jumps; follow grounded elevation changes or
+        // large vertical excursions outside the vertical comfort band.
+        let py = p.y + f.player_h * SUB / 2;
+        let desired_y = (py - SCREEN_H * SUB / 2).clamp(0, max_y);
+        let screen_y = py - self.state.cam_y;
+        let top_margin = 40 * SUB;
+        let bottom_margin = (SCREEN_H - 40) * SUB;
+        let ty = if p.on_ground || screen_y < top_margin || screen_y > bottom_margin {
+            desired_y
+        } else {
+            self.state.cam_y
+        };
+
+        let s = f.camera_speed;
         self.state.cam_x = approach(self.state.cam_x, tx, s);
         self.state.cam_y = approach(self.state.cam_y, ty, s);
     }

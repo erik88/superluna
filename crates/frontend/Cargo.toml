@@ -1,5 +1,5 @@
 [package]
-name = "ns-frontend"
+name = "superluna-frontend"
 description = "Playable frontend (macroquad) for desktop and web, with placeholder art"
 version.workspace = true
 edition.workspace = true
@@ -12,5 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 macroquad.workspace = true
-ns-core.workspace = true
-ns-script-rhai.workspace = true
+superluna-core.workspace = true
+superluna-script-rhai.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rmp3 = "0.3"

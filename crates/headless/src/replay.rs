@@ -17,8 +17,8 @@
 //! `L R U D J X`, `-` for none.
 
 use crate::Content;
-use ns_core::{Buttons, Game, Status};
 use std::fmt::Write;
+use superluna_core::{Buttons, Game, Status};
 
 /// A state hash is recorded every this many frames.
 pub const CHECKPOINT_EVERY: u64 = 60;

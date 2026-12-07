@@ -1,12 +1,12 @@
-//! `ns-bot LEVEL [--content DIR] [--beam N] [--seed N] [--write]`
+//! `superluna-bot LEVEL [--content DIR] [--beam N] [--seed N] [--write]`
 //!
 //! Finds inputs that complete LEVEL and prints the replay, or with `--write` saves it next to
-//! the level as `LEVEL.replay` (what `ns check` verifies).
+//! the level as `LEVEL.replay` (what `superluna-cli check` verifies).
 
-use ns_bot::{Options, search};
-use ns_headless::{Content, Replay};
 use std::process::ExitCode;
 use std::time::Instant;
+use superluna_bot::{Options, search};
+use superluna_headless::{Content, Replay};
 
 fn run() -> Result<(), String> {
     let mut level = None;
@@ -29,8 +29,8 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("unexpected argument '{a}'")),
         }
     }
-    let level =
-        level.ok_or("usage: ns-bot LEVEL [--content DIR] [--beam N] [--seed N] [--write]")?;
+    let level = level
+        .ok_or("usage: superluna-bot LEVEL [--content DIR] [--beam N] [--seed N] [--write]")?;
     let content = Content::load(&dir)?;
     let t = Instant::now();
     let found = search(&content, &level, &opt)?;
