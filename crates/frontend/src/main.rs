@@ -102,6 +102,315 @@ impl Art {
 }
 
 const MUSIC_VOLUME: f32 = 0.6;
+const SPRINT_SFX_VOLUME: f32 = 0.35;
+
+/// Synthesize a short, cozy 16-bit sprint chime + soft breeze whoosh as an in-memory WAV.
+fn synthesize_sprint_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.24;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+
+    // Deterministic LCG noise + 1-pole low-pass for a soft airy whoosh.
+    let mut rng: u32 = 0x5EED_CAFE;
+    let mut lp = 0.0f32;
+    let mut hp_prev = 0.0f32;
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+
+        // Two-note ascending chime (A5 -> E6, with gentle shimmer overtone).
+        let (freq, local_t, decay) = if t < 0.065 {
+            (880.0f32, t, 22.0f32)
+        } else {
+            (1318.51f32, t - 0.065, 16.0f32)
+        };
+        let attack = (local_t / 0.004).min(1.0);
+        let env = attack * (-local_t * decay).exp();
+        let phase = std::f32::consts::TAU * freq * t;
+        let tone = (phase.sin() * 0.72 + (phase * 2.0).sin() * 0.20 + (phase * 3.0).sin() * 0.08)
+            * env
+            * 0.55;
+
+        // Brief breezy whoosh in the first 120 ms.
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let white = ((rng >> 16) as f32 / 32768.0) - 1.0;
+        lp += 0.14 * (white - lp);
+        let band = lp - hp_prev * 0.85;
+        hp_prev = lp;
+        let whoosh_env = if t < 0.12 {
+            let u = t / 0.12;
+            (u * std::f32::consts::PI).sin()
+        } else {
+            0.0
+        };
+        let whoosh = band * whoosh_env * 0.30;
+
+        let sample = (tone + whoosh).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    let data_bytes = (pcm.len() * 2) as u32;
+    let byte_rate = SAMPLE_RATE * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for s in pcm {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    wav
+}
+
+#[derive(Clone, Copy)]
+struct SprintGhost {
+    x: f32,
+    y: f32,
+    fox_frame: usize,
+    flip_x: bool,
+    life: u8,
+    max_life: u8,
+}
+
+#[derive(Clone, Copy)]
+struct SprintParticle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    w: f32,
+    h: f32,
+    color: Color,
+    life: u8,
+    max_life: u8,
+}
+
+/// Frontend-only visual & audio feedback when reaching top sprint speed.
+struct SprintFx {
+    active: bool,
+    burst_flash: u8,
+    sfx_cooldown: u8,
+    ghosts: Vec<SprintGhost>,
+    particles: Vec<SprintParticle>,
+    rng: u32,
+}
+
+impl SprintFx {
+    fn new() -> Self {
+        Self {
+            active: false,
+            burst_flash: 0,
+            sfx_cooldown: 0,
+            ghosts: Vec::new(),
+            particles: Vec::new(),
+            rng: 0x1234_5678,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.active = false;
+        self.burst_flash = 0;
+        self.sfx_cooldown = 0;
+        self.ghosts.clear();
+        self.particles.clear();
+    }
+
+    fn next_unit(&mut self) -> f32 {
+        self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((self.rng >> 8) & 0xFFFF) as f32 / 65536.0
+    }
+
+    /// Advance one 60 Hz tick. Returns `true` when the sprint chime should play.
+    fn step(&mut self, game: &Game) -> bool {
+        let s = &game.state;
+        let p = &s.player;
+        self.burst_flash = self.burst_flash.saturating_sub(1);
+        self.sfx_cooldown = self.sfx_cooldown.saturating_sub(1);
+
+        for g in &mut self.ghosts {
+            g.life = g.life.saturating_sub(1);
+        }
+        self.ghosts.retain(|g| g.life > 0);
+
+        for pt in &mut self.particles {
+            pt.x += pt.vx;
+            pt.y += pt.vy;
+            pt.vx *= 0.92;
+            pt.life = pt.life.saturating_sub(1);
+        }
+        self.particles.retain(|pt| pt.life > 0);
+
+        let at_top_sprint = is_top_sprint(game);
+        let mut play_chime = false;
+
+        if at_top_sprint {
+            let px = p.x as f32 / SUB as f32;
+            let py = p.y as f32 / SUB as f32;
+            let dir = if p.vx >= 0 { 1.0 } else { -1.0 };
+            let back_x = if dir > 0.0 { px - 1.0 } else { px + 13.0 };
+
+            // Activation burst on crossing into top sprint speed.
+            if !self.active {
+                self.burst_flash = 8;
+                if self.sfx_cooldown == 0 {
+                    play_chime = true;
+                    self.sfx_cooldown = 28;
+                }
+                for i in 0..8 {
+                    let spread = (i as f32 - 3.5) * 0.22;
+                    let spd = 0.7 + self.next_unit() * 0.9;
+                    let gold = i % 2 == 0;
+                    self.particles.push(SprintParticle {
+                        x: back_x,
+                        y: py + 8.0 + (i as f32 - 3.5) * 2.2,
+                        vx: -dir * spd,
+                        vy: spread - 0.15,
+                        w: if gold { 2.0 } else { 3.0 },
+                        h: if gold { 2.0 } else { 1.0 },
+                        color: if gold {
+                            Color::new(1.0, 0.90, 0.45, 1.0)
+                        } else {
+                            Color::new(0.84, 0.93, 1.0, 1.0)
+                        },
+                        life: 14 + (i as u8 % 5),
+                        max_life: 18,
+                    });
+                }
+            }
+
+            // Subtle moonlight-gold afterimage trail behind the fox.
+            if s.frame.is_multiple_of(3) {
+                self.ghosts.push(SprintGhost {
+                    x: px,
+                    y: py,
+                    fox_frame: player_fox_frame(game),
+                    flip_x: p.facing < 0,
+                    life: 9,
+                    max_life: 9,
+                });
+            }
+
+            // Ongoing breeze streaks and heel/scarf sparkles.
+            if s.frame.is_multiple_of(3) {
+                let jitter_y = self.next_unit() * 14.0;
+                let streak_w = 4.0 + (self.next_unit() * 4.0).floor();
+                let streak_spd = 0.6 + self.next_unit() * 0.5;
+                self.particles.push(SprintParticle {
+                    x: back_x - dir * 2.0,
+                    y: py + 5.0 + jitter_y,
+                    vx: -dir * streak_spd,
+                    vy: 0.0,
+                    w: streak_w,
+                    h: 1.0,
+                    color: Color::new(0.95, 0.98, 1.0, 0.9),
+                    life: 10,
+                    max_life: 10,
+                });
+            }
+            if s.frame.is_multiple_of(4) {
+                let y_spawn = if p.on_ground {
+                    py + 21.0 + self.next_unit() * 2.0
+                } else {
+                    py + 10.0 + self.next_unit() * 6.0
+                };
+                let spark_spd = 0.4 + self.next_unit() * 0.5;
+                self.particles.push(SprintParticle {
+                    x: back_x,
+                    y: y_spawn,
+                    vx: -dir * spark_spd,
+                    vy: if p.on_ground { -0.25 } else { 0.1 },
+                    w: 2.0,
+                    h: 2.0,
+                    color: Color::new(1.0, 0.92, 0.52, 1.0),
+                    life: 12,
+                    max_life: 12,
+                });
+            }
+        }
+
+        self.active = at_top_sprint;
+        play_chime
+    }
+
+    fn draw_behind_player(&self, art: &Art, cx: i32, cy: i32) {
+        for g in &self.ghosts {
+            let t = g.life as f32 / g.max_life as f32;
+            let tint = Color::new(1.0, 0.94, 0.68, 0.34 * t);
+            draw_texture_ex(
+                &art.fox,
+                g.x.floor() - cx as f32 - 6.0,
+                g.y.floor() - cy as f32 - 3.0,
+                tint,
+                DrawTextureParams {
+                    source: Some(Rect::new((g.fox_frame as f32) * 24.0, 0.0, 24.0, 28.0)),
+                    flip_x: g.flip_x,
+                    ..Default::default()
+                },
+            );
+        }
+        for pt in &self.particles {
+            let t = pt.life as f32 / pt.max_life as f32;
+            let c = Color::new(pt.color.r, pt.color.g, pt.color.b, pt.color.a * t);
+            draw_rectangle(
+                pt.x.floor() - cx as f32,
+                pt.y.floor() - cy as f32,
+                pt.w,
+                pt.h,
+                c,
+            );
+        }
+    }
+}
+
+fn is_top_sprint(game: &Game) -> bool {
+    let s = &game.state;
+    let p = &s.player;
+    s.status == Status::Playing
+        && p.sprint_charge >= game.feel.sprint_charge_frames
+        && p.vx.abs() >= game.feel.sprint_max - 16
+}
+
+fn player_fox_frame(game: &Game) -> usize {
+    let s = &game.state;
+    let p = &s.player;
+    let skidding = p.on_ground
+        && p.vx.abs() > 128
+        && ((p.vx > 0 && s.prev_buttons.has(Buttons::LEFT))
+            || (p.vx < 0 && s.prev_buttons.has(Buttons::RIGHT)));
+    match s.status {
+        Status::Won => 8,
+        Status::Dead => 7,
+        Status::Playing => {
+            if !p.on_ground {
+                if p.vy < 0 { 5 } else { 6 }
+            } else if skidding {
+                7
+            } else if p.vx.abs() > 16 {
+                let step = if is_top_sprint(game) {
+                    3
+                } else if p.vx.abs() >= game.feel.run_max {
+                    4
+                } else {
+                    7
+                };
+                const RUN_CYCLE: [usize; 4] = [2, 3, 4, 3];
+                RUN_CYCLE[((s.frame / step) as usize) % RUN_CYCLE.len()]
+            } else {
+                ((s.frame / 30) % 2) as usize
+            }
+        }
+    }
+}
 
 fn embedded_music(name: &str) -> Option<&'static [u8]> {
     embedded::MUSIC
@@ -473,7 +782,7 @@ fn draw_entity(game: &Game, art: &Art, e: &Entity, cx: i32, cy: i32) {
     }
 }
 
-fn draw_world(game: &Game, art: &Art) {
+fn draw_world(game: &Game, art: &Art, sprint_fx: &SprintFx) {
     let s = &game.state;
     let (cx, cy) = (s.cam_x.div_euclid(SUB), s.cam_y.div_euclid(SUB));
 
@@ -571,42 +880,25 @@ fn draw_world(game: &Game, art: &Art) {
         draw_entity(game, art, e, cx, cy);
     }
 
+    sprint_fx.draw_behind_player(art, cx, cy);
+
     // Storybook fox protagonist (24x28 sprite anchored to the 12x24 hitbox).
     let p = &s.player;
     let (x, y) = (
         (p.x.div_euclid(SUB) - cx) as f32,
         (p.y.div_euclid(SUB) - cy) as f32,
     );
-    let skidding = p.on_ground
-        && p.vx.abs() > 128
-        && ((p.vx > 0 && s.prev_buttons.has(Buttons::LEFT))
-            || (p.vx < 0 && s.prev_buttons.has(Buttons::RIGHT)));
-    let fox_frame: usize = match s.status {
-        Status::Won => 8,
-        Status::Dead => 7,
-        Status::Playing => {
-            if !p.on_ground {
-                if p.vy < 0 { 5 } else { 6 }
-            } else if skidding {
-                7
-            } else if p.vx.abs() > 16 {
-                let step = if p.vx.abs() >= game.feel.run_max {
-                    4
-                } else {
-                    7
-                };
-                const RUN_CYCLE: [usize; 4] = [2, 3, 4, 3];
-                RUN_CYCLE[((s.frame / step) as usize) % RUN_CYCLE.len()]
-            } else {
-                ((s.frame / 30) % 2) as usize
-            }
-        }
+    let fox_frame = player_fox_frame(game);
+    let fox_tint = if sprint_fx.burst_flash > 0 && sprint_fx.burst_flash % 2 == 1 {
+        Color::new(1.0, 0.98, 0.80, 1.0)
+    } else {
+        WHITE
     };
     draw_texture_ex(
         &art.fox,
         x - 6.0,
         y - 3.0,
-        WHITE,
+        fox_tint,
         DrawTextureParams {
             source: Some(Rect::new((fox_frame as f32) * 24.0, 0.0, 24.0, 28.0)),
             flip_x: p.facing < 0,
@@ -638,6 +930,10 @@ async fn main() {
     let new_game = |l: &Loaded| Game::new(l.level.clone(), l.feel.clone(), 0, &l.scripts);
     let mut game = new_game(&loaded);
     let mut music = MusicPlayer::new();
+    let mut sprint_fx = SprintFx::new();
+    let sprint_sfx = load_sound_from_bytes(&synthesize_sprint_sfx_wav())
+        .await
+        .ok();
     let mut recording: Vec<Buttons> = Vec::new();
     let mut message = String::new();
     let mut message_until = 0.0;
@@ -660,6 +956,7 @@ async fn main() {
         let now = get_time();
         if is_key_pressed(KeyCode::R) {
             game = new_game(&loaded);
+            sprint_fx.reset();
             recording.clear();
         }
         if is_key_pressed(KeyCode::M) {
@@ -676,6 +973,7 @@ async fn main() {
                     loaded = l;
                     art = Art::load();
                     game = new_game(&loaded);
+                    sprint_fx.reset();
                     recording.clear();
                     message = match music.set_track(loaded.level.music.as_deref(), true).await {
                         Ok(()) => "content reloaded".into(),
@@ -698,13 +996,25 @@ async fn main() {
             let b = read_buttons();
             if game.state.status == Status::Playing {
                 game.step(b, &loaded.scripts);
+                if sprint_fx.step(&game)
+                    && !music.muted
+                    && let Some(sfx) = &sprint_sfx
+                {
+                    play_sound(
+                        sfx,
+                        PlaySoundParams {
+                            looped: false,
+                            volume: SPRINT_SFX_VOLUME,
+                        },
+                    );
+                }
                 recording.push(b);
             }
             acc -= dt;
         }
 
         set_camera(&cam);
-        draw_world(&game, &art);
+        draw_world(&game, &art, &sprint_fx);
         let secs = game.state.frame as f32 / superluna_core::FPS as f32;
         draw_hud_text(&format!("{secs:5.1}s"), 4.0, 12.0, 16.0);
         let banner = match game.state.status {
@@ -778,5 +1088,51 @@ mod tests {
         assert_eq!(channels, 2);
         assert_eq!(sample_rate, 44_100);
         assert!(wav.len() > 1_000_000);
+    }
+
+    #[test]
+    fn synthesizes_valid_sprint_sfx_wav() {
+        let wav = synthesize_sprint_sfx_wav();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        let channels = u16::from_le_bytes([wav[22], wav[23]]);
+        let sample_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+        assert_eq!(channels, 1);
+        assert_eq!(sample_rate, 44_100);
+        let peak = wav[44..]
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert!(peak > 5_000, "synthesized sprint sfx should be audible");
+    }
+
+    #[test]
+    fn sprint_fx_triggers_once_at_top_sprint_and_spawns_trail() {
+        let loaded = load_embedded();
+        let flat_ron = format!(
+            "(id: \"flat\", name: \"Flat\", rows: [\"{}\", \"..P{}\", \"{}\"])",
+            ".".repeat(80),
+            ".".repeat(77),
+            "#".repeat(80),
+        );
+        let level = Arc::new(Level::parse(&flat_ron, "{}").unwrap());
+        let mut game = Game::new(level, loaded.feel.clone(), 0, &loaded.scripts);
+        let mut fx = SprintFx::new();
+        let mut chimes = 0;
+        let rx = Buttons::RIGHT.with(Buttons::RUN);
+        for _ in 0..130 {
+            game.step(rx, &loaded.scripts);
+            if fx.step(&game) {
+                chimes += 1;
+            }
+        }
+        assert_eq!(
+            chimes, 1,
+            "sprint chime should fire once upon reaching top speed"
+        );
+        assert!(fx.active);
+        assert!(!fx.ghosts.is_empty(), "should spawn afterimage ghosts");
+        assert!(!fx.particles.is_empty(), "should spawn sprint particles");
     }
 }
