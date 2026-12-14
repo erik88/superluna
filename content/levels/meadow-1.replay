@@ -5,18 +5,18 @@ inputs 30*RX 18*RJX 6*RX 18*RJX 6*RX 6*RJX 6*RX 36*RJX 6*RX 36*RJX 6*RX 72*RJX
 inputs 12*RX 54*RJX 12*RX 36*RJX 6*RX 42*RJX 6*RX 90*RJX 24*RX 12*RJX 6*RX 6*RJX
 inputs 6*RX 48*RJX 12*RX 6*RJX 6*RX 42*RJX 6*RX 6*RJX 6*RX 24*RJX 6*RX 12*RJX
 inputs 6*RX 36*RJX 24*RX 18*RJX 6*RX
-check 60 d9f6f7422208ab21
-check 120 e09a52517f865e1d
-check 180 ff60134a40449c9d
-check 240 469e7e3dc5f7cc5f
-check 300 c70a45616cfbebcd
-check 360 c3b51eef2a09b0e8
-check 420 c75bdc87ba3df13d
-check 480 dc956bbd9e7549fb
-check 540 c26161e5e190bcd4
-check 600 22d53ddfe0332823
-check 660 a8e67166b630aaf0
-check 720 e690ad0ae1824768
-check 780 03005d2552b3739c
-check 822 e1d363457efa287a
+check 60 1653b7c447b64c4c
+check 120 13c99b7646f98aa4
+check 180 7850f8300d455d00
+check 240 726e1f1363a78162
+check 300 7dbc0ca04077afe8
+check 360 1ad32f5febb1a8e1
+check 420 a31f5a3c1756ecd2
+check 480 02bf2f3e76c994fe
+check 540 e152cfdf08f79d57
+check 600 aafa10a7091c816c
+check 660 db6fe001b60bb5c7
+check 720 cbbbd5202c7c5047
+check 780 3a4f25a86520324f
+check 822 2543f9337f2f411f
 end won 822

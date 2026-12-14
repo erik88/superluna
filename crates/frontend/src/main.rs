@@ -495,10 +495,12 @@ impl SprintFx {
             }
 
             // Subtle moonlight-gold afterimage trail behind the fox.
+            let ph = game.player_h_px() as f32;
+            let stand_h = game.feel.player_h as f32;
             if s.frame.is_multiple_of(3) {
                 self.ghosts.push(SprintGhost {
                     x: px,
-                    y: py,
+                    y: py + ph - stand_h,
                     fox_frame: player_fox_frame(game),
                     flip_x: p.facing < 0,
                     life: 9,
@@ -508,12 +510,12 @@ impl SprintFx {
 
             // Ongoing breeze streaks and heel/scarf sparkles.
             if s.frame.is_multiple_of(3) {
-                let jitter_y = self.next_unit() * 14.0;
+                let jitter_y = self.next_unit() * (ph - 4.0).max(4.0);
                 let streak_w = 4.0 + (self.next_unit() * 4.0).floor();
                 let streak_spd = 0.6 + self.next_unit() * 0.5;
                 self.particles.push(SprintParticle {
                     x: back_x - dir * 2.0,
-                    y: py + 5.0 + jitter_y,
+                    y: py + 2.0 + jitter_y,
                     vx: -dir * streak_spd,
                     vy: 0.0,
                     w: streak_w,
@@ -525,9 +527,9 @@ impl SprintFx {
             }
             if s.frame.is_multiple_of(4) {
                 let y_spawn = if p.on_ground {
-                    py + 21.0 + self.next_unit() * 2.0
+                    py + ph - 3.0 + self.next_unit() * 2.0
                 } else {
-                    py + 10.0 + self.next_unit() * 6.0
+                    py + ph * 0.4 + self.next_unit() * 6.0
                 };
                 let spark_spd = 0.4 + self.next_unit() * 0.5;
                 self.particles.push(SprintParticle {
@@ -1238,10 +1240,10 @@ impl PlayerDeathFx {
         self.hit_tumble.is_some()
     }
 
-    fn spawn_hit_fx(&mut self, px: f32, py: f32, pw: f32, ph: f32, flip_x: bool) {
+    fn spawn_hit_fx(&mut self, px: f32, py: f32, pw: f32, ph: f32, stand_h: f32, flip_x: bool) {
         self.hit_tumble = Some(PlayerHitTumble {
             x: px,
-            y: py,
+            y: py + ph - stand_h,
             vy: -4.2,
             flip_x,
             freeze: 10,
@@ -1366,12 +1368,13 @@ impl PlayerDeathFx {
             let px = p.x as f32 / SUB as f32;
             let py = p.y as f32 / SUB as f32;
             let pw = game.feel.player_w as f32;
-            let ph = game.feel.player_h as f32;
+            let ph = game.player_h_px() as f32;
+            let stand_h = game.feel.player_h as f32;
             if p.y > game.level.height_px() * SUB {
                 self.spawn_pit_fx(px + pw * 0.5, level_h);
                 sfx = Some(PlayerDeathSfx::Pit);
             } else {
-                self.spawn_hit_fx(px, py, pw, ph, p.facing < 0);
+                self.spawn_hit_fx(px, py, pw, ph, stand_h, p.facing < 0);
                 sfx = Some(PlayerDeathSfx::Hit);
             }
         }
@@ -1456,7 +1459,9 @@ fn player_fox_frame(game: &Game) -> usize {
         Status::Won => 8,
         Status::Dead => 7,
         Status::Playing => {
-            if !p.on_ground {
+            if p.crouching {
+                9
+            } else if !p.on_ground {
                 if p.vy < 0 { 5 } else { 6 }
             } else if skidding {
                 7
@@ -2107,13 +2112,11 @@ fn draw_world(
 
     sprint_fx.draw_behind_player(art, cx, cy);
 
-    // Storybook fox protagonist (24x28 sprite anchored to the 12x24 hitbox).
+    // Storybook fox protagonist (24x28 sprite anchored to the player's feet).
     let p = &s.player;
     if !player_death_fx.hides_player() {
-        let (x, y) = (
-            (p.x.div_euclid(SUB) - cx) as f32,
-            (p.y.div_euclid(SUB) - cy) as f32,
-        );
+        let x = (p.x.div_euclid(SUB) - cx) as f32;
+        let feet_y = ((p.y + game.player_h_sub()).div_euclid(SUB) - cy) as f32;
         let fox_frame = player_fox_frame(game);
         let fox_tint = if sprint_fx.burst_flash > 0 && sprint_fx.burst_flash % 2 == 1 {
             Color::new(1.0, 0.98, 0.80, 1.0)
@@ -2123,7 +2126,7 @@ fn draw_world(
         draw_texture_ex(
             &art.fox,
             x - 6.0,
-            y - 3.0,
+            feet_y - 27.0,
             fox_tint,
             DrawTextureParams {
                 source: Some(Rect::new((fox_frame as f32) * 24.0, 0.0, 24.0, 28.0)),

@@ -30,7 +30,7 @@ impl MeasureRow {
         Self {
             frame,
             x: (f64::from(p.x) + f64::from(f.player_w) * sub * 0.5) / sub,
-            feet_y: (f64::from(p.y) + f64::from(f.player_h) * sub) / sub,
+            feet_y: (f64::from(p.y) + f64::from(game.player_h_px()) * sub) / sub,
             vx: f64::from(p.vx) / sub,
             vy: f64::from(p.vy) / sub,
             on_ground: p.on_ground,
@@ -338,7 +338,7 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
 
     let p = &s.player;
     let pw = game.feel.player_w;
-    let ph = game.feel.player_h;
+    let ph = game.player_h_px();
     let px = p.x.div_euclid(SUB) - cx;
     let py = p.y.div_euclid(SUB) - cy;
     fill_rect(&mut buf, px, py, pw, ph, PLAYER);

@@ -33,6 +33,9 @@ pub struct Player {
     /// Remaining frames of the 8-frame carry turnaround crossover after flipping direction.
     #[serde(default)]
     pub carry_turn: u8,
+    /// Whether the player is currently crouched (compact hitbox for 1-tile gaps).
+    #[serde(default)]
+    pub crouching: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +255,7 @@ impl Game {
             sprint_charge: 0,
             carrying: None,
             carry_turn: 0,
+            crouching: false,
         };
         let entities = level
             .spawns
@@ -314,12 +318,22 @@ impl Game {
         fnv1a(&serde_json::to_vec(&self.state).expect("state serializes"))
     }
 
+    /// Current player hitbox height in pixels (accounts for crouching).
+    pub fn player_h_px(&self) -> i32 {
+        self.feel.current_player_h(self.state.player.crouching)
+    }
+
+    /// Current player hitbox height in sub-pixels (accounts for crouching).
+    pub fn player_h_sub(&self) -> i32 {
+        self.player_h_px() * SUB
+    }
+
     /// Advance one frame.
     pub fn step(&mut self, buttons: Buttons, scripts: &dyn ScriptBackend) {
         if self.state.status != Status::Playing {
             return;
         }
-        let prev_bottom = self.state.player.y + self.feel.player_h * SUB;
+        let prev_bottom = self.state.player.y + self.player_h_sub();
         self.step_player(buttons);
         self.state.prev_buttons = buttons;
         let carry_events = self.step_carry(buttons, scripts);
@@ -341,7 +355,32 @@ impl Game {
         let p = &mut self.state.player;
         let dir = b.dir_x();
         let running = b.has(Buttons::RUN);
-        if dir != 0 {
+
+        // Crouch state transitions on the ground, keeping the player's feet anchored.
+        // Airborne crouch (from crouch-jumping or sliding off a ledge) stays latched until landing.
+        let dh = (f.player_h - f.player_crouch_h) * SUB;
+        let can_stand = !box_hits_solid(
+            &self.level,
+            p.x,
+            p.y - dh,
+            f.player_w * SUB,
+            f.player_h * SUB,
+        );
+        if p.on_ground {
+            if b.has(Buttons::DOWN) {
+                if !p.crouching {
+                    p.y += dh;
+                    p.crouching = true;
+                }
+            } else if p.crouching && can_stand {
+                p.y -= dh;
+                p.crouching = false;
+            }
+        }
+
+        let forced_crawl = p.crouching && p.on_ground && !b.has(Buttons::DOWN) && !can_stand;
+        let allow_turn = !p.crouching || !p.on_ground || p.vx == 0 || forced_crawl;
+        if dir != 0 && allow_turn {
             if p.carrying.is_some() && dir != p.facing {
                 p.carry_turn = CARRY_TURN_FRAMES;
             }
@@ -351,8 +390,8 @@ impl Game {
         // Sprint momentum charges on the ground while holding run at full run speed,
         // carries through jumps, and resets when skidding.
         if p.on_ground {
-            let skidding = dir != 0 && p.vx * dir < 0;
-            if running && !skidding && dir != 0 && p.vx.abs() >= f.run_max {
+            let skidding = !p.crouching && dir != 0 && p.vx * dir < 0;
+            if !p.crouching && running && !skidding && dir != 0 && p.vx.abs() >= f.run_max {
                 p.sprint_charge = p
                     .sprint_charge
                     .saturating_add(1)
@@ -374,7 +413,22 @@ impl Game {
 
         // Horizontal speed.
         if p.on_ground {
-            if dir != 0 && p.vx * dir < 0 {
+            if p.crouching {
+                if forced_crawl && dir != 0 {
+                    // Forced under a low ceiling with DOWN released: allow gentle escape crawl
+                    // without abruptly killing faster crouch-slide momentum.
+                    const CRAWL_MAX: i32 = 128; // 0.5 px/frame
+                    const CRAWL_ACCEL: i32 = 16;
+                    if p.vx * dir > CRAWL_MAX {
+                        p.vx = approach(p.vx, dir * CRAWL_MAX, f.crouch_decel);
+                    } else {
+                        p.vx = approach(p.vx, dir * CRAWL_MAX, CRAWL_ACCEL);
+                    }
+                } else {
+                    // Voluntary crouch-slide (or neutral under a low ceiling): coast smoothly to a stop.
+                    p.vx = approach(p.vx, 0, f.crouch_decel);
+                }
+            } else if dir != 0 && p.vx * dir < 0 {
                 p.vx += dir * f.skid_decel;
             } else if dir != 0 && p.vx * dir <= max {
                 let accel = if sprinting && p.vx.abs() >= f.run_max {
@@ -420,9 +474,31 @@ impl Game {
         let cap = if held { f.max_fall_held } else { f.max_fall };
         p.vy = (p.vy + g).min(cap);
 
-        let (w, h) = (f.player_w * SUB, f.player_h * SUB);
+        let was_on_ground = p.on_ground;
+        let (w, h) = (f.player_w * SUB, f.current_player_h(p.crouching) * SUB);
         let c = move_body(&self.level, &mut p.x, &mut p.y, w, h, &mut p.vx, &mut p.vy);
         p.on_ground = c.ground;
+        if p.on_ground && !was_on_ground {
+            // Immediate 0-frame crouch transition on landing, keeping feet anchored.
+            if b.has(Buttons::DOWN) {
+                if !p.crouching {
+                    p.y += dh;
+                    p.crouching = true;
+                }
+            } else if p.crouching {
+                let landing_can_stand = !box_hits_solid(
+                    &self.level,
+                    p.x,
+                    p.y - dh,
+                    f.player_w * SUB,
+                    f.player_h * SUB,
+                );
+                if landing_can_stand {
+                    p.y -= dh;
+                    p.crouching = false;
+                }
+            }
+        }
         p.coyote = if p.on_ground {
             f.coyote_frames
         } else {
@@ -435,6 +511,7 @@ impl Game {
         let Some(id) = self.state.player.carrying else {
             return;
         };
+        let ph = self.player_h_sub();
         let Some(e) = self.state.entities.iter_mut().find(|e| e.id == id) else {
             self.state.player.carrying = None;
             return;
@@ -443,7 +520,7 @@ impl Game {
         let (x, y) = carry_pos(
             &self.state.player,
             self.feel.player_w * SUB,
-            self.feel.player_h * SUB,
+            ph,
             def.w * SUB,
             def.h * SUB,
             true,
@@ -480,7 +557,7 @@ impl Game {
             &self.level,
             &self.state.player,
             self.feel.player_w * SUB,
-            self.feel.player_h * SUB,
+            self.player_h_sub(),
             ew,
             eh,
             gentle,
@@ -579,7 +656,7 @@ impl Game {
             x: p.x,
             y: p.y,
             w: self.feel.player_w,
-            h: self.feel.player_h,
+            h: self.player_h_px(),
             vx: p.vx,
             vy: p.vy,
             facing: p.facing,
@@ -779,7 +856,7 @@ impl Game {
             self.state.player.x,
             self.state.player.y,
             self.feel.player_w * SUB,
-            self.feel.player_h * SUB,
+            self.player_h_sub(),
         );
         let mut stomped = false;
         let mut emitted = Vec::new();
@@ -849,7 +926,7 @@ impl Game {
             self.state.status = Status::Dead;
             return;
         }
-        let (w, h) = (f.player_w * SUB, f.player_h * SUB);
+        let (w, h) = (f.player_w * SUB, f.current_player_h(p.crouching) * SUB);
         let cols = p.x.div_euclid(TILE)..=(p.x + w - 1).div_euclid(TILE);
         let rows = p.y.div_euclid(TILE)..=(p.y + h - 1).div_euclid(TILE);
         for c in cols {
@@ -903,7 +980,9 @@ impl Game {
 
         // Vertical follow: stay calm during normal jumps; follow grounded elevation changes or
         // large vertical excursions outside the vertical comfort band.
-        let py = p.y + f.player_h * SUB / 2;
+        // Anchor to feet so crouching never jiggles the vertical camera.
+        let feet_y = p.y + f.current_player_h(p.crouching) * SUB;
+        let py = feet_y - f.player_h * SUB / 2;
         let desired_y = (py - SCREEN_H * SUB / 2).clamp(0, max_y);
         let screen_y = py - self.state.cam_y;
         let top_margin = 40 * SUB;

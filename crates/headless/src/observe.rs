@@ -21,8 +21,8 @@ pub fn observe(game: &Game, ascii: bool) -> Value {
         "status": format!("{:?}", s.status).to_lowercase(),
         "level": { "id": game.level.id, "width": game.level.width_px(), "height": game.level.height_px() },
         "player": {
-            "x": p.x.div_euclid(SUB), "y": p.y.div_euclid(SUB), "w": game.feel.player_w, "h": game.feel.player_h,
-            "vx": p.vx, "vy": p.vy, "on_ground": p.on_ground, "facing": p.facing, "carrying": p.carrying,
+            "x": p.x.div_euclid(SUB), "y": p.y.div_euclid(SUB), "w": game.feel.player_w, "h": game.player_h_px(),
+            "vx": p.vx, "vy": p.vy, "on_ground": p.on_ground, "facing": p.facing, "crouching": p.crouching, "carrying": p.carrying,
         },
         "entities": entities,
         "camera": { "x": s.cam_x.div_euclid(SUB), "y": s.cam_y.div_euclid(SUB) },
@@ -71,6 +71,6 @@ pub fn ascii_view(game: &Game) -> Vec<String> {
         mark(e.x, e.y, def.w, def.h, e.kind.chars().next().unwrap_or('?'));
     }
     let p = &s.player;
-    mark(p.x, p.y, game.feel.player_w, game.feel.player_h, '@');
+    mark(p.x, p.y, game.feel.player_w, game.player_h_px(), '@');
     grid.into_iter().map(|r| r.into_iter().collect()).collect()
 }

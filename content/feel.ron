@@ -17,6 +17,7 @@
     air_accel: 22,
     air_decel: 62,
     release_decel: 18,
+    crouch_decel: 16,
     skid_decel: 66,
 
     // Vertical gravity & jump arcs.
@@ -38,6 +39,7 @@
     // Player hitbox (pixels).
     player_w: 12,
     player_h: 24,
+    player_crouch_h: 14,
 
     // Camera follow & turnaround hysteresis.
     // Camera keeps look-ahead of camera_lead px and stays locked across +/-camera_deadzone px on reversal.

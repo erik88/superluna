@@ -22,6 +22,9 @@ pub struct Feel {
     pub air_decel: i32,
     /// Slowing down with no direction held (on the ground), or above the current top speed.
     pub release_decel: i32,
+    /// Ground slide deceleration while crouching.
+    #[serde(default = "default_crouch_decel")]
+    pub crouch_decel: i32,
     /// Pressing against your current direction on the ground.
     pub skid_decel: i32,
     /// Gravity while jump is held (lighter while rising and falling).
@@ -44,6 +47,9 @@ pub struct Feel {
     /// Player hitbox in pixels.
     pub player_w: i32,
     pub player_h: i32,
+    /// Player hitbox height while crouching, in pixels (fits under 1-tile gaps).
+    #[serde(default = "default_player_crouch_h")]
+    pub player_crouch_h: i32,
     /// How far ahead of the player the camera looks, pixels.
     pub camera_lead: i32,
     /// Half-width of the horizontal turnaround deadzone around screen center, pixels.
@@ -52,8 +58,24 @@ pub struct Feel {
     pub camera_speed: i32,
 }
 
+fn default_player_crouch_h() -> i32 {
+    14
+}
+
+fn default_crouch_decel() -> i32 {
+    16
+}
+
 impl Feel {
     pub fn from_ron(s: &str) -> Result<Feel, String> {
         ron::from_str(s).map_err(|e| format!("feel.ron: {e}"))
+    }
+
+    pub fn current_player_h(&self, crouching: bool) -> i32 {
+        if crouching {
+            self.player_crouch_h
+        } else {
+            self.player_h
+        }
     }
 }

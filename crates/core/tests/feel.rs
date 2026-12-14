@@ -82,6 +82,14 @@ struct Targets {
     stomp_bounce_held_8f_px: (i32, i32),
     stomp_bounce_held_full_px: (i32, i32),
     stomp_bounce_held_ascent_frames: (i32, i32),
+
+    // 12. Crouching & crouch-slide
+    crouch_walk_slide_frames: (i32, i32),
+    crouch_walk_slide_px: (i32, i32),
+    crouch_run_slide_frames: (i32, i32),
+    crouch_run_slide_px: (i32, i32),
+    crouch_sprint_slide_frames: (i32, i32),
+    crouch_sprint_slide_px: (i32, i32),
 }
 
 fn feel() -> Arc<Feel> {
@@ -837,4 +845,275 @@ fn deterministic() {
         g.hash()
     };
     assert_eq!(run(), run());
+}
+
+/// Arena with a 1-tile-tall tunnel (cols `gap_start..gap_end`, open on row 11, solid above on
+/// rows 8..=10, solid floor on rows 12..=13).
+fn one_tile_gap_arena(gap_start: usize, gap_end: usize) -> Arc<Level> {
+    let w = 40;
+    let mut rows = vec![".".repeat(w); 14];
+    for r in 8..=10 {
+        rows[r].replace_range(gap_start..gap_end, &"#".repeat(gap_end - gap_start));
+    }
+    rows[11].replace_range(2..3, "P");
+    rows[12] = "#".repeat(w);
+    rows[13] = "#".repeat(w);
+    let ron = format!(
+        "(id: \"gap\", name: \"Gap\", legend: {{}}, rows: [{}])",
+        rows.iter()
+            .map(|r| format!("{r:?}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    Arc::new(Level::parse(&ron, "{}").unwrap())
+}
+
+#[test]
+fn crouch_slide_through_one_tile_gap() {
+    // 1-tile-wide, 1-tile-tall gap: blocked while standing, cleared by running + crouching.
+    let gap_start = 12usize;
+    let gap_end = 13usize;
+    let level = one_tile_gap_arena(gap_start, gap_end);
+
+    // 1. Standing player cannot pass a 1-tile gap.
+    let mut standing = game(level.clone());
+    for _ in 0..120 {
+        standing.step(b("RX"), &NoScripts);
+    }
+    assert!(
+        standing.state.player.x + standing.feel.player_w * SUB <= (gap_start as i32) * 16 * SUB,
+        "standing player should be blocked by the 1-tile gap"
+    );
+
+    // 2. Running up and pressing DOWN slides cleanly through the 1-tile gap.
+    let mut sliding = game(level);
+    let feet_y0 = sliding.state.player.y + sliding.player_h_sub();
+    let cam_y0 = sliding.state.cam_y;
+    let trigger_x = (gap_start as i32 * 16 - 16) * SUB;
+    let mut crouched_frames = 0;
+    let mut cleared = false;
+    for _ in 0..140 {
+        let input = if sliding.state.player.x < trigger_x {
+            b("RX")
+        } else if sliding.state.player.x < (gap_end as i32) * 16 * SUB {
+            // Holding R+D (common on keyboard/d-pad) should still crouch-slide cleanly.
+            b("RD")
+        } else {
+            Buttons::NONE
+        };
+        sliding.step(input, &NoScripts);
+        assert_eq!(
+            sliding.state.player.y + sliding.player_h_sub(),
+            feet_y0,
+            "crouching and standing must keep feet anchored on the ground"
+        );
+        assert_eq!(
+            sliding.state.cam_y, cam_y0,
+            "crouching should not jiggle vertical camera"
+        );
+        if sliding.state.player.crouching {
+            crouched_frames += 1;
+        }
+        if sliding.state.player.x > (gap_end as i32) * 16 * SUB && !sliding.state.player.crouching {
+            cleared = true;
+            break;
+        }
+    }
+    assert!(crouched_frames > 0, "player should have entered crouch");
+    assert!(
+        cleared,
+        "crouch-sliding player should pass the 1-tile gap and stand up on the far side (x={}px)",
+        sliding.state.player.x / SUB
+    );
+
+    // 3. Sprinting up and crouching slides cleanly all the way through a 3-tile-long 1-tile tunnel.
+    let sprint_gap_start = 24usize;
+    let sprint_gap_end = 27usize;
+    let mut sprinting = game(one_tile_gap_arena(sprint_gap_start, sprint_gap_end));
+    let sprint_trigger_x = (sprint_gap_start as i32 * 16 - 16) * SUB;
+    let mut cleared_long = false;
+    for _ in 0..220 {
+        let input = if sprinting.state.player.x < sprint_trigger_x {
+            b("RX")
+        } else if sprinting.state.player.x < (sprint_gap_end as i32) * 16 * SUB {
+            b("D")
+        } else {
+            Buttons::NONE
+        };
+        sprinting.step(input, &NoScripts);
+        if sprinting.state.player.x > (sprint_gap_end as i32) * 16 * SUB
+            && !sprinting.state.player.crouching
+        {
+            cleared_long = true;
+            break;
+        }
+    }
+    assert!(
+        cleared_long,
+        "sprinting crouch-slide should clear a 3-tile-long 1-tile tunnel (x={}px)",
+        sprinting.state.player.x / SUB
+    );
+}
+
+#[test]
+fn crouch_slide_feel_targets() {
+    let t = targets();
+
+    let measure_slide = |setup_btn: &str, setup_frames: usize, slide_btn: &str| -> (i32, i32) {
+        let mut g = game(flat(None));
+        for _ in 0..setup_frames {
+            g.step(b(setup_btn), &NoScripts);
+        }
+        let x0 = g.state.player.x;
+        let mut frames = 0;
+        for i in 1..=90 {
+            g.step(b(slide_btn), &NoScripts);
+            if g.state.player.vx == 0 {
+                frames = i;
+                break;
+            }
+        }
+        let dist_px = (g.state.player.x - x0) / SUB;
+        (frames, dist_px)
+    };
+
+    let (wf, wd) = measure_slide("R", 40, "D");
+    in_range("crouch walk slide frames", wf, t.crouch_walk_slide_frames);
+    in_range("crouch walk slide distance", wd, t.crouch_walk_slide_px);
+
+    let (rf, rd) = measure_slide("RX", 55, "D");
+    in_range("crouch run slide frames", rf, t.crouch_run_slide_frames);
+    in_range("crouch run slide distance", rd, t.crouch_run_slide_px);
+    // Holding D, RD, LD, or RXD must produce the exact same crouch-slide glide.
+    assert_eq!(measure_slide("RX", 55, "RD"), (rf, rd));
+    assert_eq!(measure_slide("RX", 55, "LD"), (rf, rd));
+    assert_eq!(measure_slide("RX", 55, "RXD"), (rf, rd));
+
+    let (sf, sd) = measure_slide("RX", 115, "D");
+    in_range(
+        "crouch sprint slide frames",
+        sf,
+        t.crouch_sprint_slide_frames,
+    );
+    in_range("crouch sprint slide distance", sd, t.crouch_sprint_slide_px);
+    assert_eq!(measure_slide("RX", 115, "RD"), (sf, sd));
+    assert_eq!(measure_slide("RX", 115, "LD"), (sf, sd));
+}
+
+#[test]
+fn crouch_ceiling_clearance_and_escape_crawl() {
+    // Long 5-tile tunnel: run in and stop inside, then release DOWN and crawl out.
+    let gap_start = 12usize;
+    let gap_end = 17usize;
+    let mut g = game(one_tile_gap_arena(gap_start, gap_end));
+    let trigger_x = (gap_start as i32 * 16 - 14) * SUB;
+
+    // Run up, then crouch-slide until coming to a stop inside the tunnel.
+    for _ in 0..120 {
+        let input = if g.state.player.x < trigger_x {
+            b("RX")
+        } else {
+            b("D")
+        };
+        g.step(input, &NoScripts);
+        if g.state.player.crouching && g.state.player.vx == 0 {
+            break;
+        }
+    }
+    assert!(g.state.player.crouching);
+    assert_eq!(g.state.player.vx, 0);
+    assert!(
+        g.state.player.x + g.feel.player_w * SUB > (gap_start as i32) * 16 * SUB
+            && g.state.player.x < (gap_end as i32) * 16 * SUB,
+        "player should have stopped underneath the 1-tile ceiling"
+    );
+
+    // Releasing DOWN under a 1-tile ceiling must keep the player crouched (no ceiling clip).
+    for _ in 0..10 {
+        g.step(Buttons::NONE, &NoScripts);
+        assert!(
+            g.state.player.crouching,
+            "player must stay crouched while blocked by a ceiling"
+        );
+    }
+
+    // Holding RIGHT with DOWN released gently crawls out and stands up once clear.
+    let mut escaped = false;
+    for _ in 0..240 {
+        g.step(b("R"), &NoScripts);
+        if g.state.player.x > (gap_end as i32) * 16 * SUB && !g.state.player.crouching {
+            escaped = true;
+            break;
+        }
+    }
+    assert!(
+        escaped,
+        "player should be able to crawl out of a 1-tile tunnel and stand up once clear"
+    );
+}
+
+#[test]
+fn crouch_jump_keeps_compact_hitbox_until_landing() {
+    let mut g = game(flat(None));
+    let crouch_h = g.feel.player_crouch_h;
+    let stand_h = g.feel.player_h;
+
+    // Enter crouch on the ground, then jump without holding DOWN after takeoff.
+    g.step(b("D"), &NoScripts);
+    assert!(g.state.player.crouching);
+    assert_eq!(g.player_h_px(), crouch_h);
+
+    g.step(b("DJ"), &NoScripts);
+    assert!(!g.state.player.on_ground);
+    assert!(g.state.player.crouching);
+
+    let mut airborne_frames = 0;
+    let mut landed = false;
+    for _ in 0..90 {
+        g.step(Buttons::NONE, &NoScripts);
+        if !g.state.player.on_ground {
+            airborne_frames += 1;
+            assert!(
+                g.state.player.crouching,
+                "crouch-jump should stay crouched while airborne"
+            );
+            assert_eq!(g.player_h_px(), crouch_h);
+        } else {
+            // Stands back up immediately on the exact landing frame when DOWN is released.
+            assert!(
+                !g.state.player.crouching,
+                "landing from crouch-jump with DOWN released should stand up immediately"
+            );
+            assert_eq!(g.player_h_px(), stand_h);
+            landed = true;
+            break;
+        }
+    }
+    assert!(airborne_frames > 10 && landed);
+
+    // Conversely: pressing DOWN in mid-air during a normal jump must NOT crouch until landing,
+    // and then engages crouch immediately on the exact landing frame.
+    let mut g2 = game(flat(None));
+    g2.step(b("J"), &NoScripts);
+    let mut air_checked = 0;
+    let mut landed_crouched = false;
+    for _ in 0..90 {
+        g2.step(b("D"), &NoScripts);
+        if !g2.state.player.on_ground {
+            air_checked += 1;
+            assert!(
+                !g2.state.player.crouching,
+                "pressing DOWN midair must not engage crouch before landing"
+            );
+        } else {
+            assert!(
+                g2.state.player.crouching,
+                "holding DOWN while landing should enter crouch on the exact landing frame"
+            );
+            assert_eq!(g2.player_h_px(), crouch_h);
+            landed_crouched = true;
+            break;
+        }
+    }
+    assert!(air_checked > 10 && landed_crouched);
 }

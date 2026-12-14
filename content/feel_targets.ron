@@ -102,4 +102,12 @@
     roller_toss_sprint_air_distance_px: (80, 129),
     roller_toss_sprint_land_slide_px: (4, 14),
     roller_post_toss_grace_frames: (10, 18),
+
+    // 12. Crouching & crouch-slide
+    crouch_walk_slide_frames: (15, 24),
+    crouch_walk_slide_px: (11, 20),
+    crouch_run_slide_frames: (28, 41),
+    crouch_run_slide_px: (37, 51),
+    crouch_sprint_slide_frames: (41, 55),
+    crouch_sprint_slide_px: (65, 88),
 )
