@@ -16,4 +16,5 @@ superluna-core.workspace = true
 superluna-script-rhai.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gilrs = "0.11"
 rmp3 = "0.3"

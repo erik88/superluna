@@ -327,7 +327,10 @@ impl Game {
         if !carry_events.is_empty() {
             self.state.pending_events.extend(carry_events);
         }
-        self.interact(buttons, prev_bottom, scripts);
+        self.interact_entities(scripts);
+        if self.state.status == Status::Playing {
+            self.interact(buttons, prev_bottom, scripts);
+        }
         self.check_status();
         self.step_camera();
         self.state.frame += 1;
@@ -550,6 +553,103 @@ impl Game {
         self.state.pending_events = emitted;
     }
 
+    fn entity_view(&self, i: usize) -> EntityView {
+        let e = &self.state.entities[i];
+        let def = &self.level.defs[&e.kind];
+        EntityView {
+            id: e.id,
+            kind: e.kind.clone(),
+            x: e.x,
+            y: e.y,
+            w: def.w,
+            h: def.h,
+            vx: e.vx,
+            vy: e.vy,
+            on_ground: e.on_ground,
+            hit_wall_left: e.hit_wall_left,
+            hit_wall_right: e.hit_wall_right,
+            harmful: def.harmful,
+            vars: e.vars.clone(),
+        }
+    }
+
+    fn player_view(&self) -> PlayerView {
+        let p = &self.state.player;
+        PlayerView {
+            x: p.x,
+            y: p.y,
+            w: self.feel.player_w,
+            h: self.feel.player_h,
+            vx: p.vx,
+            vy: p.vy,
+            facing: p.facing,
+            holding_run: self.state.prev_buttons.has(Buttons::RUN),
+            holding_up: self.state.prev_buttons.has(Buttons::UP),
+            holding_down: self.state.prev_buttons.has(Buttons::DOWN),
+            carrying: p.carrying.unwrap_or(0),
+        }
+    }
+
+    fn apply_commands(
+        &mut self,
+        me_idx: usize,
+        other_idx: Option<usize>,
+        cmds: Vec<Command>,
+        emitted: &mut Vec<String>,
+    ) {
+        let mut picked_up = false;
+        for cmd in cmds {
+            match cmd {
+                Command::SetVx(v) => {
+                    self.state.entities[me_idx].vx = v.clamp(-MAX_SPEED, MAX_SPEED);
+                }
+                Command::SetVy(v) => {
+                    self.state.entities[me_idx].vy = v.clamp(-MAX_SPEED, MAX_SPEED);
+                }
+                Command::SetVar(k, v) => {
+                    self.state.entities[me_idx].vars.insert(k, v);
+                }
+                Command::Emit(ev) => emitted.push(ev),
+                Command::Remove => {
+                    self.state.entities[me_idx].vars.insert(REMOVED.into(), 1);
+                }
+                Command::RemoveOther => {
+                    if let Some(oi) = other_idx {
+                        self.state.entities[oi].vars.insert(REMOVED.into(), 1);
+                    }
+                }
+                Command::HurtPlayer => {
+                    self.state.status = Status::Dead;
+                }
+                Command::Carry => {
+                    if self.state.player.carrying.is_none() {
+                        self.state.player.carrying = Some(self.state.entities[me_idx].id);
+                        picked_up = true;
+                    }
+                }
+            }
+        }
+        if picked_up {
+            self.state.player.carry_turn = 0;
+            self.sync_carried();
+        }
+    }
+
+    fn push_script_error(&mut self, i: usize, script_id: &str, hook: &Hook, msg: &str) {
+        let entity_id = self.state.entities[i].id;
+        let errors = &mut self.state.script_errors;
+        errors.push(format!(
+            "frame {} entity {} ({}) {}: {msg}",
+            self.state.frame,
+            entity_id,
+            script_id,
+            hook.handler_name()
+        ));
+        if errors.len() > MAX_SCRIPT_ERRORS {
+            errors.remove(0);
+        }
+    }
+
     fn run_hook(
         &mut self,
         i: usize,
@@ -557,93 +657,121 @@ impl Game {
         scripts: &dyn ScriptBackend,
         emitted: &mut Vec<String>,
     ) {
-        let e = &self.state.entities[i];
-        if e.vars.contains_key(REMOVED) {
+        if self.state.entities[i].vars.contains_key(REMOVED) {
             return;
         }
-        let def = &self.level.defs[&e.kind];
-        let p = &self.state.player;
+        let script_id = self.level.defs[&self.state.entities[i].kind].script.clone();
         let input = HookInput {
             frame: self.state.frame,
             seed: self.state.seed,
-            me: EntityView {
-                id: e.id,
-                kind: e.kind.clone(),
-                x: e.x,
-                y: e.y,
-                w: def.w,
-                h: def.h,
-                vx: e.vx,
-                vy: e.vy,
-                on_ground: e.on_ground,
-                hit_wall_left: e.hit_wall_left,
-                hit_wall_right: e.hit_wall_right,
-                vars: e.vars.clone(),
-            },
-            player: PlayerView {
-                x: p.x,
-                y: p.y,
-                w: self.feel.player_w,
-                h: self.feel.player_h,
-                vx: p.vx,
-                vy: p.vy,
-                facing: p.facing,
-                holding_run: self.state.prev_buttons.has(Buttons::RUN),
-                holding_up: self.state.prev_buttons.has(Buttons::UP),
-                holding_down: self.state.prev_buttons.has(Buttons::DOWN),
-                carrying: p.carrying.unwrap_or(0),
-            },
+            me: self.entity_view(i),
+            player: self.player_view(),
+            other: None,
         };
         let world: Arc<dyn WorldQuery> = self.level.clone();
-        match scripts.call(&def.script, hook, &input, world) {
-            Ok(cmds) => {
-                let mut picked_up = false;
-                {
-                    let status = &mut self.state.status;
-                    let carrying = &mut self.state.player.carrying;
-                    let e = &mut self.state.entities[i];
-                    for cmd in cmds {
-                        match cmd {
-                            Command::SetVx(v) => e.vx = v.clamp(-MAX_SPEED, MAX_SPEED),
-                            Command::SetVy(v) => e.vy = v.clamp(-MAX_SPEED, MAX_SPEED),
-                            Command::SetVar(k, v) => {
-                                e.vars.insert(k, v);
-                            }
-                            Command::Emit(ev) => emitted.push(ev),
-                            Command::Remove => {
-                                e.vars.insert(REMOVED.into(), 1);
-                            }
-                            Command::HurtPlayer => {
-                                *status = Status::Dead;
-                            }
-                            Command::Carry => {
-                                if carrying.is_none() {
-                                    *carrying = Some(e.id);
-                                    picked_up = true;
-                                }
-                            }
-                        }
-                    }
+        match scripts.call(&script_id, hook, &input, world) {
+            Ok(cmds) => self.apply_commands(i, None, cmds, emitted),
+            Err(msg) => self.push_script_error(i, &script_id, hook, &msg),
+        }
+    }
+
+    fn interact_entities(&mut self, scripts: &dyn ScriptBackend) {
+        struct ActiveEntity {
+            rect: (i32, i32, i32, i32),
+            script: String,
+            has_collide: bool,
+        }
+
+        if self.state.entities.len() < 2 {
+            return;
+        }
+        let carrying = self.state.player.carrying;
+        let active: Vec<Option<ActiveEntity>> = self
+            .state
+            .entities
+            .iter()
+            .map(|e| {
+                if carrying == Some(e.id) || e.vars.contains_key(REMOVED) {
+                    return None;
                 }
-                if picked_up {
-                    self.state.player.carry_turn = 0;
-                    self.sync_carried();
+                let def = &self.level.defs[&e.kind];
+                Some(ActiveEntity {
+                    rect: (e.x, e.y, def.w * SUB, def.h * SUB),
+                    has_collide: scripts.has_handler(&def.script, &Hook::Collide),
+                    script: def.script.clone(),
+                })
+            })
+            .collect();
+
+        // Snapshot both sides of every overlapping pair before applying any commands,
+        // so mutual collisions (such as two moving shells) are symmetric and order-independent.
+        let mut calls: Vec<(usize, usize, String, HookInput)> = Vec::new();
+        let player = self.player_view();
+        for (i, slot_i) in active.iter().enumerate() {
+            let Some(a) = slot_i else {
+                continue;
+            };
+            for (j, slot_j) in active.iter().enumerate().skip(i + 1) {
+                let Some(b) = slot_j else {
+                    continue;
+                };
+                if (!a.has_collide && !b.has_collide) || !overlaps(a.rect, b.rect) {
+                    continue;
                 }
-            }
-            Err(msg) => {
-                let errors = &mut self.state.script_errors;
-                errors.push(format!(
-                    "frame {} entity {} ({}) {}: {msg}",
-                    self.state.frame,
-                    e.id,
-                    def.script,
-                    hook.handler_name()
-                ));
-                if errors.len() > MAX_SCRIPT_ERRORS {
-                    errors.remove(0);
+                let view_i = self.entity_view(i);
+                let view_j = self.entity_view(j);
+                if a.has_collide {
+                    calls.push((
+                        i,
+                        j,
+                        a.script.clone(),
+                        HookInput {
+                            frame: self.state.frame,
+                            seed: self.state.seed,
+                            me: view_i.clone(),
+                            player: player.clone(),
+                            other: Some(view_j.clone()),
+                        },
+                    ));
+                }
+                if b.has_collide {
+                    calls.push((
+                        j,
+                        i,
+                        b.script.clone(),
+                        HookInput {
+                            frame: self.state.frame,
+                            seed: self.state.seed,
+                            me: view_j,
+                            player: player.clone(),
+                            other: Some(view_i),
+                        },
+                    ));
                 }
             }
         }
+        if calls.is_empty() {
+            return;
+        }
+
+        let world: Arc<dyn WorldQuery> = self.level.clone();
+        let mut results = Vec::with_capacity(calls.len());
+        for (me_idx, other_idx, script_id, input) in calls {
+            let res = scripts.call(&script_id, &Hook::Collide, &input, world.clone());
+            results.push((me_idx, other_idx, script_id, res));
+        }
+
+        let mut emitted = Vec::new();
+        for (me_idx, other_idx, script_id, res) in results {
+            match res {
+                Ok(cmds) => self.apply_commands(me_idx, Some(other_idx), cmds, &mut emitted),
+                Err(msg) => self.push_script_error(me_idx, &script_id, &Hook::Collide, &msg),
+            }
+        }
+        if !emitted.is_empty() {
+            self.state.pending_events.extend(emitted);
+        }
+        self.retain_entities();
     }
 
     fn interact(&mut self, b: Buttons, prev_bottom: i32, scripts: &dyn ScriptBackend) {

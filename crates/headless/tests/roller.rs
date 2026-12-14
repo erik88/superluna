@@ -53,7 +53,7 @@ fn arena(rows: &[&str]) -> (Content, Game) {
     )
     .unwrap();
     let level_ron = format!(
-        "(id: \"test\", name: \"Test\", legend: {{ 'r': \"roller\" }}, rows: [{}])",
+        "(id: \"test\", name: \"Test\", legend: {{ 'r': \"roller\", 'w': \"walker\", 'h': \"hopper\" }}, rows: [{}])",
         rows.iter()
             .map(|r| format!("{r:?}"))
             .collect::<Vec<_>>()
@@ -918,4 +918,357 @@ fn feel_targets_roller_upward_toss_arcs_and_landing_slide() {
         sslide,
         t.roller_toss_sprint_land_slide_px,
     );
+}
+
+#[test]
+fn rolling_roller_kills_walker_and_hopper_and_keeps_rolling() {
+    let (c, mut g) = arena(&[
+        "....................................",
+        ".....P..............................",
+        "....................................",
+        ".....r..........w........h..........",
+        "####################################",
+    ]);
+    // Stomp roller to curl it, clear left, land, then kick it right.
+    for _ in 0..60 {
+        g.step(Buttons::parse("J").unwrap(), &c.scripts);
+        if g.state
+            .entities
+            .iter()
+            .any(|e| e.kind == "roller" && e.vars.get("state").copied() == Some(1))
+        {
+            break;
+        }
+    }
+    step_n(&mut g, &c, "L", 30);
+    step_n(&mut g, &c, "-", 25);
+    for _ in 0..80 {
+        g.step(Buttons::parse("R").unwrap(), &c.scripts);
+        if g.state
+            .entities
+            .iter()
+            .any(|e| e.kind == "roller" && e.vars.get("state").copied() == Some(2))
+        {
+            break;
+        }
+    }
+    let roller_id = g
+        .state
+        .entities
+        .iter()
+        .find(|e| e.kind == "roller")
+        .unwrap()
+        .id;
+    let kick_vx = g
+        .state
+        .entities
+        .iter()
+        .find(|e| e.id == roller_id)
+        .unwrap()
+        .vx;
+    assert!(kick_vx > 0);
+
+    // Let the rolling roller plow through both the walker and the hopper.
+    step_n(&mut g, &c, "-", 160);
+    assert_eq!(g.state.status, Status::Playing);
+    assert!(
+        !g.state.entities.iter().any(|e| e.kind == "walker"),
+        "rolling roller should kill the walker"
+    );
+    assert!(
+        !g.state.entities.iter().any(|e| e.kind == "hopper"),
+        "rolling roller should kill the hopper"
+    );
+    let roller = g
+        .state
+        .entities
+        .iter()
+        .find(|e| e.id == roller_id)
+        .expect("rolling roller should survive killing other enemies");
+    assert_eq!(roller.vars.get("state").copied(), Some(2));
+    assert_eq!(
+        roller.vx.abs(),
+        kick_vx,
+        "rolling roller should keep its speed after killing enemies"
+    );
+    assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn rolling_roller_kills_walking_and_curled_rollers_and_keeps_rolling() {
+    // 1. Kicked roller hits a walking roller: walking roller dies, kicked roller keeps rolling.
+    {
+        let (c, mut g) = arena(&[
+            "................................",
+            ".....P..........................",
+            "................................",
+            ".....r.............r............",
+            "################################",
+        ]);
+        for _ in 0..60 {
+            g.step(Buttons::parse("J").unwrap(), &c.scripts);
+            if g.state.entities[0].vars.get("state").copied() == Some(1) {
+                break;
+            }
+        }
+        let kicker_id = g.state.entities[0].id;
+        let victim_id = g.state.entities[1].id;
+        step_n(&mut g, &c, "L", 30);
+        step_n(&mut g, &c, "-", 25);
+        for _ in 0..80 {
+            g.step(Buttons::parse("R").unwrap(), &c.scripts);
+            if g.state.entities[0].vars.get("state").copied() == Some(2) {
+                break;
+            }
+        }
+        step_n(&mut g, &c, "-", 100);
+        assert!(
+            !g.state.entities.iter().any(|e| e.id == victim_id),
+            "rolling roller should kill walking roller"
+        );
+        let kicker = g
+            .state
+            .entities
+            .iter()
+            .find(|e| e.id == kicker_id)
+            .expect("kicked roller should survive");
+        assert_eq!(kicker.vars.get("state").copied(), Some(2));
+        assert!(g.state.script_errors.is_empty());
+    }
+
+    // 2. Kicked roller hits a stationary curled roller: curled roller dies, kicked roller survives.
+    {
+        let (c, mut g) = arena(&[
+            "................................",
+            ".....P..........................",
+            "................................",
+            ".....r.............r............",
+            "################################",
+        ]);
+        for _ in 0..60 {
+            g.step(Buttons::parse("J").unwrap(), &c.scripts);
+            if g.state.entities[0].vars.get("state").copied() == Some(1) {
+                break;
+            }
+        }
+        let kicker_id = g.state.entities[0].id;
+        let curled_id = g.state.entities[1].id;
+        // Put the second roller into stationary curled state.
+        let second = g
+            .state
+            .entities
+            .iter_mut()
+            .find(|e| e.id == curled_id)
+            .unwrap();
+        second.vars.insert("state".into(), 1);
+        second.vars.insert("timer".into(), 300);
+        second.vx = 0;
+
+        step_n(&mut g, &c, "L", 30);
+        step_n(&mut g, &c, "-", 25);
+        for _ in 0..80 {
+            g.step(Buttons::parse("R").unwrap(), &c.scripts);
+            if g.state.entities[0].vars.get("state").copied() == Some(2) {
+                break;
+            }
+        }
+        step_n(&mut g, &c, "-", 120);
+        assert!(
+            !g.state.entities.iter().any(|e| e.id == curled_id),
+            "rolling roller should kill stationary curled roller"
+        );
+        let kicker = g
+            .state
+            .entities
+            .iter()
+            .find(|e| e.id == kicker_id)
+            .expect("kicked roller should survive hitting a stationary curled roller");
+        assert_eq!(kicker.vars.get("state").copied(), Some(2));
+        assert!(g.state.script_errors.is_empty());
+    }
+}
+
+#[test]
+fn two_rolling_rollers_destroy_each_other() {
+    let (c, mut g) = arena(&[
+        "................................",
+        ".P..............................",
+        "................................",
+        "......r..............r..........",
+        "################################",
+    ]);
+    // Set both rollers into ROLL state heading straight toward each other.
+    g.state.entities[0].vars.insert("state".into(), 2);
+    g.state.entities[0].vars.insert("dir".into(), 1);
+    g.state.entities[0].vars.insert("roll_speed".into(), 736);
+    g.state.entities[0].vx = 736;
+
+    g.state.entities[1].vars.insert("state".into(), 2);
+    g.state.entities[1].vars.insert("dir".into(), -1);
+    g.state.entities[1].vars.insert("roll_speed".into(), 736);
+    g.state.entities[1].vx = -736;
+
+    step_n(&mut g, &c, "-", 60);
+    assert!(
+        g.state.entities.is_empty(),
+        "two rolling rollers colliding head-on should both be removed"
+    );
+    assert_eq!(g.state.status, Status::Playing);
+    assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn stationary_curled_and_walking_rollers_do_not_kill_enemies() {
+    // 1. Walking roller and walker cross paths safely.
+    {
+        let (c, mut g) = arena(&[
+            "........................",
+            ".P......................",
+            "........................",
+            "......r.....w...........",
+            "########################",
+        ]);
+        // Send the roller walking right toward the leftward-walking walker.
+        g.state.entities[0].vars.insert("dir".into(), 1);
+        step_n(&mut g, &c, "-", 160);
+        assert_eq!(
+            g.state.entities.len(),
+            2,
+            "walking roller should not kill another enemy"
+        );
+        assert!(g.state.script_errors.is_empty());
+    }
+
+    // 2. Stationary curled roller and walker cross paths safely.
+    {
+        let (c, mut g) = arena(&[
+            "........................",
+            ".P......................",
+            "........................",
+            "........r..w............",
+            "########################",
+        ]);
+        // Let both settle on the ground, then curl the roller in place.
+        step_n(&mut g, &c, "-", 2);
+        g.state.entities[0].vars.insert("state".into(), 1);
+        g.state.entities[0].vars.insert("timer".into(), 300);
+        g.state.entities[0].vx = 0;
+
+        let roller_x = g.state.entities[0].x;
+        let mut crossed = false;
+        for _ in 0..240 {
+            g.step(Buttons::NONE, &c.scripts);
+            if let Some(w) = g.state.entities.iter().find(|e| e.kind == "walker")
+                && w.x < roller_x - 14 * SUB
+            {
+                crossed = true;
+                break;
+            }
+        }
+        assert!(crossed, "walker should walk past stationary curled roller");
+        assert_eq!(
+            g.state.entities.len(),
+            2,
+            "stationary curled roller should not kill a passing walker"
+        );
+        assert!(g.state.script_errors.is_empty());
+    }
+}
+
+#[test]
+fn upward_tossed_roller_kills_enemy_above() {
+    let (c, mut g) = arena(&[
+        "........................",
+        "........................",
+        "........................",
+        ".......w................",
+        ".......=................",
+        "........................",
+        "......P.................",
+        "........................",
+        "......r.................",
+        "########################",
+    ]);
+    // Stomp roller, clear left, pick it up, stand directly beneath the penned walker, and toss up.
+    for _ in 0..60 {
+        g.step(Buttons::parse("J").unwrap(), &c.scripts);
+        if g.state
+            .entities
+            .iter()
+            .any(|e| e.kind == "roller" && e.vars.get("state").copied() == Some(1))
+        {
+            break;
+        }
+    }
+    step_n(&mut g, &c, "L", 30);
+    step_n(&mut g, &c, "-", 20);
+    for _ in 0..80 {
+        g.step(Buttons::parse("RX").unwrap(), &c.scripts);
+        if g.state.player.carrying.is_some() {
+            break;
+        }
+    }
+    assert!(g.state.player.carrying.is_some());
+
+    // Align carried roller under the walker at col 7 and stop moving.
+    let target_x = 7 * 16 * SUB;
+    for _ in 0..60 {
+        let rx = g
+            .state
+            .entities
+            .iter()
+            .find(|e| e.kind == "roller")
+            .unwrap()
+            .x;
+        let btn = if rx < target_x - 2 * SUB {
+            "RX"
+        } else if rx > target_x + 2 * SUB {
+            "LX"
+        } else {
+            "X"
+        };
+        step_n(&mut g, &c, btn, 1);
+    }
+    step_n(&mut g, &c, "X", 35);
+    assert_eq!(g.state.player.vx, 0);
+
+    // Toss straight up into the walker on the platform above.
+    step_n(&mut g, &c, "U", 1);
+    step_n(&mut g, &c, "-", 60);
+    assert!(
+        !g.state.entities.iter().any(|e| e.kind == "walker"),
+        "upward-tossed roller should kill the enemy above"
+    );
+    assert_eq!(g.state.status, Status::Playing);
+    assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn rolling_roller_spares_non_harmful_entity() {
+    let content = content();
+    let entities = r#"{
+        "roller": (script: "roller", w: 14, h: 14, gravity_accel: Some(48), max_fall: Some(1024)),
+        "prop": (script: "walker", w: 14, h: 14, stompable: false, harmful: false),
+    }"#;
+    let level_ron = format!(
+        "(id: \"test\", name: \"Test\", legend: {{ 'r': \"roller\", 'o': \"prop\" }}, rows: [{:?},{:?},{:?},{:?},{:?}])",
+        "........................",
+        ".P......................",
+        "........................",
+        "....r.......o...........",
+        "########################",
+    );
+    let level = Arc::new(Level::parse(&level_ron, entities).unwrap());
+    let mut g = Game::new(level, content.feel.clone(), 0, &content.scripts);
+    g.state.entities[0].vars.insert("state".into(), 2);
+    g.state.entities[0].vars.insert("dir".into(), 1);
+    g.state.entities[0].vars.insert("roll_speed".into(), 736);
+    g.state.entities[0].vx = 736;
+
+    step_n(&mut g, &content, "-", 80);
+    assert!(
+        g.state.entities.iter().any(|e| e.kind == "prop"),
+        "rolling roller should not kill non-harmful entities"
+    );
+    assert!(g.state.script_errors.is_empty());
 }

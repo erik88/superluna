@@ -5,24 +5,26 @@
 //! - Reads (pixels): `left`, `top`, `right`, `bottom` (last pixel inside the hitbox),
 //!   `center_x`, `center_y`, `w`, `h`; `player_x`, `player_y` (player centre).
 //! - Reads (sub-pixels, 256 per pixel): `x`, `y`, `vx`, `vy`, `player_vx`, `player_vy`.
-//! - Reads: `id`, `kind`, `frame`, `on_ground`, `hit_wall_left`, `hit_wall_right`, `player_facing`,
-//!   `player_run`, `player_up`, `player_down`, `player_carrying`, `is_carried`.
+//! - Reads: `id`, `kind`, `frame`, `on_ground`, `hit_wall_left`, `hit_wall_right`, `harmful`,
+//!   `player_facing`, `player_run`, `player_up`, `player_down`, `player_carrying`, `is_carried`.
 //! - Script state: `e.get_var("name")` (0 if unset), `e.set_var("name", value)`.
-//! - Commands: `e.set_vx(v)`, `e.set_vy(v)`, `e.emit("event")`, `e.remove()`, `e.hurt_player()`,
-//!   `e.carry()`.
+//! - Commands: `e.set_vx(v)`, `e.set_vy(v)`, `e.emit("event")`, `e.remove()`, `e.remove_other()`,
+//!   `e.hurt_player()`, `e.carry()`.
 //! - Queries: `e.solid_at(px, py)`, `e.floor_at(px, py)`, `e.rand(n)` (deterministic, 0..n).
 //!
 //! Handlers: `on_spawn(e)`, `on_tick(e)`, `on_stomp(e)`, `on_touch(e)`, `on_release(e)`,
-//! `on_event(e, name)`. All are optional. Top-level code runs before every handler call, so use it
-//! only for `const` declarations, which handlers read as `global::NAME`. Nothing else persists
-//! between calls: keep state in `set_var`.
+//! `on_collide(e, other)`, `on_event(e, name)`. All are optional. Top-level code runs before every
+//! handler call, so use it only for `const` declarations, which handlers read as `global::NAME`.
+//! Nothing else persists between calls: keep state in `set_var`.
 
 use rhai::{AST, CallFnOptions, Dynamic, Engine, Scope};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use superluna_script_api::{Command, Hook, HookInput, SUB, ScriptBackend, WorldQuery, det_rand};
+use superluna_script_api::{
+    Command, EntityView, Hook, HookInput, SUB, ScriptBackend, WorldQuery, det_rand,
+};
 
 /// Per-call handle given to scripts. Clones share the same buffers.
 #[derive(Clone)]
@@ -32,6 +34,19 @@ struct Ctx {
     vars: Rc<RefCell<BTreeMap<String, i64>>>,
     cmds: Rc<RefCell<Vec<Command>>>,
     rand_calls: Rc<Cell<u64>>,
+}
+
+/// Read-only view of the other entity passed to `on_collide(e, other)`.
+#[derive(Clone)]
+struct OtherEntity(Rc<EntityView>);
+
+impl OtherEntity {
+    fn left(&self) -> i64 {
+        i64::from(self.0.x.div_euclid(SUB))
+    }
+    fn top(&self) -> i64 {
+        i64::from(self.0.y.div_euclid(SUB))
+    }
 }
 
 impl Ctx {
@@ -104,6 +119,7 @@ impl RhaiBackend {
         engine.register_get("on_ground", |c: &mut Ctx| c.input.me.on_ground);
         engine.register_get("hit_wall_left", |c: &mut Ctx| c.input.me.hit_wall_left);
         engine.register_get("hit_wall_right", |c: &mut Ctx| c.input.me.hit_wall_right);
+        engine.register_get("harmful", |c: &mut Ctx| c.input.me.harmful);
         engine.register_get("player_x", |c: &mut Ctx| {
             let p = &c.input.player;
             i64::from(p.x.div_euclid(SUB) + p.w / 2)
@@ -144,8 +160,40 @@ impl RhaiBackend {
             c.push(Command::Emit(name.to_string()))
         });
         engine.register_fn("remove", |c: &mut Ctx| c.push(Command::Remove));
+        engine.register_fn("remove_other", |c: &mut Ctx| c.push(Command::RemoveOther));
         engine.register_fn("hurt_player", |c: &mut Ctx| c.push(Command::HurtPlayer));
         engine.register_fn("carry", |c: &mut Ctx| c.push(Command::Carry));
+
+        engine.register_type_with_name::<OtherEntity>("OtherEntity");
+        engine.register_get("id", |o: &mut OtherEntity| i64::from(o.0.id));
+        engine.register_get("kind", |o: &mut OtherEntity| o.0.kind.clone());
+        engine.register_get("x", |o: &mut OtherEntity| i64::from(o.0.x));
+        engine.register_get("y", |o: &mut OtherEntity| i64::from(o.0.y));
+        engine.register_get("vx", |o: &mut OtherEntity| i64::from(o.0.vx));
+        engine.register_get("vy", |o: &mut OtherEntity| i64::from(o.0.vy));
+        engine.register_get("w", |o: &mut OtherEntity| i64::from(o.0.w));
+        engine.register_get("h", |o: &mut OtherEntity| i64::from(o.0.h));
+        engine.register_get("left", |o: &mut OtherEntity| o.left());
+        engine.register_get("top", |o: &mut OtherEntity| o.top());
+        engine.register_get("right", |o: &mut OtherEntity| {
+            o.left() + i64::from(o.0.w) - 1
+        });
+        engine.register_get("bottom", |o: &mut OtherEntity| {
+            o.top() + i64::from(o.0.h) - 1
+        });
+        engine.register_get("center_x", |o: &mut OtherEntity| {
+            o.left() + i64::from(o.0.w) / 2
+        });
+        engine.register_get("center_y", |o: &mut OtherEntity| {
+            o.top() + i64::from(o.0.h) / 2
+        });
+        engine.register_get("on_ground", |o: &mut OtherEntity| o.0.on_ground);
+        engine.register_get("hit_wall_left", |o: &mut OtherEntity| o.0.hit_wall_left);
+        engine.register_get("hit_wall_right", |o: &mut OtherEntity| o.0.hit_wall_right);
+        engine.register_get("harmful", |o: &mut OtherEntity| o.0.harmful);
+        engine.register_fn("get_var", |o: &mut OtherEntity, name: &str| {
+            o.0.vars.get(name).copied().unwrap_or(0)
+        });
         engine.register_fn("solid_at", |c: &mut Ctx, px: i64, py: i64| {
             c.world.solid_at(to_i32(px), to_i32(py))
         });
@@ -189,7 +237,11 @@ impl ScriptBackend for RhaiBackend {
             return false;
         };
         let name = hook.handler_name();
-        let arity = if matches!(hook, Hook::Event(_)) { 2 } else { 1 };
+        let arity = if matches!(hook, Hook::Event(_) | Hook::Collide) {
+            2
+        } else {
+            1
+        };
         ast.iter_functions()
             .any(|f| f.name == name && f.params.len() == arity)
     }
@@ -226,6 +278,16 @@ impl ScriptBackend for RhaiBackend {
                 name,
                 (ctx.clone(), ev.clone()),
             ),
+            Hook::Collide => {
+                let other = OtherEntity(Rc::new(input.other.clone().unwrap_or_default()));
+                self.engine.call_fn_with_options::<Dynamic>(
+                    opts,
+                    &mut scope,
+                    ast,
+                    name,
+                    (ctx.clone(), other),
+                )
+            }
             _ => self.engine.call_fn_with_options::<Dynamic>(
                 opts,
                 &mut scope,
@@ -264,9 +326,11 @@ mod tests {
                 y: 86 * SUB,
                 w: 14,
                 h: 14,
+                harmful: true,
                 ..Default::default()
             },
             player: PlayerView::default(),
+            other: None,
         }
     }
 
@@ -412,6 +476,50 @@ mod tests {
             b.call("item", &Hook::Release, &inp, Arc::new(Flat))
                 .unwrap(),
             vec![Command::SetVx(0)]
+        );
+    }
+
+    #[test]
+    fn collide_hook_sees_other_and_removes_other() {
+        let mut b = RhaiBackend::new();
+        b.load(
+            "shell",
+            r#"
+            fn on_collide(e, other) {
+                if other.harmful && other.kind == "walker" && other.get_var("dir") == -1 {
+                    e.remove_other();
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        assert!(b.has_handler("shell", &Hook::Collide));
+
+        let mut inp = input();
+        let mut other_vars = BTreeMap::new();
+        other_vars.insert("dir".to_string(), -1);
+        inp.other = Some(EntityView {
+            id: 4,
+            kind: "walker".into(),
+            x: 60 * SUB,
+            y: 86 * SUB,
+            w: 14,
+            h: 14,
+            harmful: true,
+            vars: other_vars,
+            ..Default::default()
+        });
+        assert_eq!(
+            b.call("shell", &Hook::Collide, &inp, Arc::new(Flat))
+                .unwrap(),
+            vec![Command::RemoveOther]
+        );
+
+        inp.other.as_mut().unwrap().harmful = false;
+        assert_eq!(
+            b.call("shell", &Hook::Collide, &inp, Arc::new(Flat))
+                .unwrap(),
+            vec![]
         );
     }
 

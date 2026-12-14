@@ -2,7 +2,7 @@
 //!
 //! Rules every backend must follow (see the project plan):
 //! 1. Scripts only provide handlers (`on_spawn`, `on_tick`, `on_stomp`, `on_touch`, `on_release`,
-//!    `on_event`); they never call each other.
+//!    `on_collide`, `on_event`); they never call each other.
 //! 2. Handlers receive a read-only [`HookInput`] and return [`Command`]s. The core applies them in a
 //!    fixed order, so the language that produced them does not matter.
 //! 3. Persistent script state lives in engine-owned `vars`, never in interpreter globals.
@@ -30,6 +30,8 @@ pub enum Hook {
     Touch,
     /// Player released this entity after carrying it.
     Release,
+    /// Another entity overlapped this entity.
+    Collide,
     /// An event emitted (by any entity) during the previous frame.
     Event(String),
 }
@@ -42,6 +44,7 @@ impl Hook {
             Hook::Stomp => "on_stomp",
             Hook::Touch => "on_touch",
             Hook::Release => "on_release",
+            Hook::Collide => "on_collide",
             Hook::Event(_) => "on_event",
         }
     }
@@ -63,6 +66,7 @@ pub struct EntityView {
     pub on_ground: bool,
     pub hit_wall_left: bool,
     pub hit_wall_right: bool,
+    pub harmful: bool,
     pub vars: BTreeMap<String, i64>,
 }
 
@@ -91,6 +95,8 @@ pub struct HookInput {
     pub seed: u64,
     pub me: EntityView,
     pub player: PlayerView,
+    /// For [`Hook::Collide`], the other entity overlapping `me`.
+    pub other: Option<EntityView>,
 }
 
 /// Queries against the static level geometry (pixel coordinates).
@@ -111,6 +117,8 @@ pub enum Command {
     Emit(String),
     /// Remove this entity from the level.
     Remove,
+    /// Remove the other entity involved in [`Hook::Collide`] (ignored in other hooks).
+    RemoveOther,
     /// Damage the player.
     HurtPlayer,
     /// Have the player pick up and carry this entity (ignored if already carrying one).

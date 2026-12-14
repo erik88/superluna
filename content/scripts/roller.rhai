@@ -186,3 +186,13 @@ fn on_release(e) {
         e.set_vy(0);
     }
 }
+
+fn on_collide(e, other) {
+    if !other.harmful {
+        return;
+    }
+    let state = e.get_var("state");
+    if state == global::ROLL || (state == global::CURLED && (e.vx != 0 || e.vy != 0 || !e.on_ground)) {
+        e.remove_other();
+    }
+}

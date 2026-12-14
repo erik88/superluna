@@ -15,8 +15,17 @@ Read `README.md` first. It covers the layout, commands and the originality rules
 ## Working rules
 - The simulation (`crates/core`) must stay deterministic: integers only, no clock, no IO, no
   unordered iteration that affects state.
+- **Skip `--profile web` (LTO WebAssembly) builds during normal iteration.** Reserve `--profile web`
+  and the WebAssembly steps of `scripts/ci.sh` for releases or explicit web checks. For day-to-day
+  changes, verify with native desktop commands (`cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and
+  `cargo run --release -p superluna-headless --bin superluna-cli -- check` when simulation or
+  content changes).
+- `cargo run` defaults to `crates/frontend` (`default-members`), so pass `--workspace` when testing
+  or linting all crates.
 - Every level ships with a replay that completes it. After changing physics, scripts or levels,
-  regenerate with `cargo run --release -p superluna-bot -- <level> --write`, then run `scripts/ci.sh`.
+  regenerate with `cargo run --release -p superluna-bot -- <level> --write`, then verify replays
+  (and run full `scripts/ci.sh` before a release).
 - `scripts/doctor.sh` reports what this machine can do (build, play, web, push) and how to fix
   what's missing. Run `scripts/doctor.sh build web` before `scripts/ci.sh` on a new machine.
 - Script errors fail CI. Scripts read top-level constants as `global::NAME`.
