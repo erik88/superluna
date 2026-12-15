@@ -9,7 +9,10 @@ mod sim;
 
 pub use buttons::Buttons;
 pub use feel::Feel;
-pub use level::{CoinKind, CoinSpawn, EntityDef, Level, ParseError, SemiSolid, Tile};
+pub use level::{
+    CoinKind, CoinSpawn, EntityDef, FloorSurface, Level, ParseError, SemiSolid, SemiSolidCell,
+    SemiSolidSlope, SlopeGrade, SlopeKind, SlopeRun, Tile,
+};
 pub use sim::{Entity, Game, Player, State, Status};
 pub use superluna_script_api::{self as script_api, SUB, TILE_PX};
 

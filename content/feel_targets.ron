@@ -110,4 +110,16 @@
     crouch_run_slide_px: (37, 51),
     crouch_sprint_slide_frames: (41, 55),
     crouch_sprint_slide_px: (65, 88),
+
+    // 13. Slopes & downhill slope-sliding (1:1 steep grade targets)
+    slope45_uphill_walk_subpx: (208, 272),
+    slope45_uphill_run_subpx: (384, 480),
+    slope45_downhill_walk_subpx: (480, 620),
+    slope45_downhill_run_subpx: (540, 680),
+    slope45_neutral_slip_subpx: (192, 288),
+    slope45_slide_max_subpx: (704, 832),
+    slope45_slide_frames_to_90pct: (14, 24),
+    slope45_slide_flat_stop_frames: (38, 56),
+    slope45_slide_flat_stop_px: (60, 88),
+    slope45_slide_jump_height_px: (74, 90),
 )

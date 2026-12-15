@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
-use superluna_core::{CoinKind, Game, SCREEN_H, SCREEN_W, SUB, TILE_PX, Tile};
+use superluna_core::{
+    CoinKind, Game, SCREEN_H, SCREEN_W, SUB, SemiSolidCell, SlopeKind, TILE_PX, Tile,
+};
 
 /// The state as agents see it. Positions in pixels (top-left of hitbox), speeds in sub-pixels.
 pub fn observe(game: &Game, ascii: bool) -> Value {
@@ -22,7 +24,7 @@ pub fn observe(game: &Game, ascii: bool) -> Value {
         "level": { "id": game.level.id, "width": game.level.width_px(), "height": game.level.height_px() },
         "player": {
             "x": p.x.div_euclid(SUB), "y": p.y.div_euclid(SUB), "w": game.feel.player_w, "h": game.player_h_px(),
-            "vx": p.vx, "vy": p.vy, "on_ground": p.on_ground, "facing": p.facing, "crouching": p.crouching, "carrying": p.carrying,
+            "vx": p.vx, "vy": p.vy, "on_ground": p.on_ground, "facing": p.facing, "crouching": p.crouching, "sliding": p.sliding, "carrying": p.carrying,
         },
         "coins": s.coins,
         "moon_coins": s.moon_coins,
@@ -55,12 +57,28 @@ pub fn ascii_view(game: &Game) -> Vec<String> {
                         Tile::Empty => {
                             if game.level.has_semisolid_top(wc, wr) {
                                 '-'
+                            } else if game.level.has_semisolid_slope(wc, wr) {
+                                let mut ch = '/';
+                                for ss in &game.level.semisolids {
+                                    if let SemiSolidCell::Slope(k) = ss.cell_at(wc, wr) {
+                                        ch = if k.downhill_dir() < 0 { '/' } else { '\\' };
+                                    }
+                                }
+                                ch
                             } else {
                                 '.'
                             }
                         }
                         Tile::Solid => '#',
                         Tile::Platform => '=',
+                        Tile::Slope(k) => match k {
+                            SlopeKind::SteepUp
+                            | SlopeKind::GentleUpLow
+                            | SlopeKind::GentleUpHigh => '/',
+                            SlopeKind::SteepDown
+                            | SlopeKind::GentleDownHigh
+                            | SlopeKind::GentleDownLow => '\\',
+                        },
                         Tile::Goal => 'G',
                     }
                 })

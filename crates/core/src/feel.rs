@@ -56,6 +56,36 @@ pub struct Feel {
     pub camera_deadzone: i32,
     /// Max camera movement per frame, sub-pixels.
     pub camera_speed: i32,
+    /// Uphill speed percentage on 1:1 (45-degree) slopes (e.g. 73 = 73% of flat max speed).
+    #[serde(default = "default_slope45_uphill_pct")]
+    pub slope45_uphill_pct: i32,
+    /// Uphill speed percentage on 2:1 (gentle) slopes (e.g. 88 = 88% of flat max speed).
+    #[serde(default = "default_slope21_uphill_pct")]
+    pub slope21_uphill_pct: i32,
+    /// Max walking speed downhill on a 1:1 slope, sub-pixels per frame.
+    #[serde(default = "default_slope45_downhill_walk_max")]
+    pub slope45_downhill_walk_max: i32,
+    /// Max running speed downhill on a 1:1 slope, sub-pixels per frame.
+    #[serde(default = "default_slope45_downhill_run_max")]
+    pub slope45_downhill_run_max: i32,
+    /// Gentle neutral downhill slip speed on a 1:1 slope with no horizontal input.
+    #[serde(default = "default_slope45_neutral_slip_max")]
+    pub slope45_neutral_slip_max: i32,
+    /// Acceleration toward neutral downhill slip on a 1:1 slope, sub-pixels per frame^2.
+    #[serde(default = "default_slope45_neutral_accel")]
+    pub slope45_neutral_accel: i32,
+    /// Peak downhill butt-slide speed, sub-pixels per frame.
+    #[serde(default = "default_slope_slide_max")]
+    pub slope_slide_max: i32,
+    /// Downhill butt-slide acceleration on 1:1 slopes, sub-pixels per frame^2.
+    #[serde(default = "default_slope45_slide_accel")]
+    pub slope45_slide_accel: i32,
+    /// Downhill butt-slide acceleration on 2:1 slopes, sub-pixels per frame^2.
+    #[serde(default = "default_slope21_slide_accel")]
+    pub slope21_slide_accel: i32,
+    /// Carry-out slide deceleration on flat ground, sub-pixels per frame^2.
+    #[serde(default = "default_slope_slide_flat_decel")]
+    pub slope_slide_flat_decel: i32,
 }
 
 fn default_player_crouch_h() -> i32 {
@@ -63,6 +93,46 @@ fn default_player_crouch_h() -> i32 {
 }
 
 fn default_crouch_decel() -> i32 {
+    16
+}
+
+fn default_slope45_uphill_pct() -> i32 {
+    73
+}
+
+fn default_slope21_uphill_pct() -> i32 {
+    88
+}
+
+fn default_slope45_downhill_walk_max() -> i32 {
+    552
+}
+
+fn default_slope45_downhill_run_max() -> i32 {
+    616
+}
+
+fn default_slope45_neutral_slip_max() -> i32 {
+    240
+}
+
+fn default_slope45_neutral_accel() -> i32 {
+    12
+}
+
+fn default_slope_slide_max() -> i32 {
+    768
+}
+
+fn default_slope45_slide_accel() -> i32 {
+    38
+}
+
+fn default_slope21_slide_accel() -> i32 {
+    22
+}
+
+fn default_slope_slide_flat_decel() -> i32 {
     16
 }
 

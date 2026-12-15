@@ -12,7 +12,8 @@ use macroquad::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use superluna_core::{
-    Buttons, CoinKind, Entity, Feel, Game, Level, SCREEN_H, SCREEN_W, SUB, Status, TILE_PX, Tile,
+    Buttons, CoinKind, Entity, Feel, Game, Level, SCREEN_H, SCREEN_W, SUB, SemiSolidCell,
+    SemiSolidSlope, SlopeKind, Status, TILE_PX, Tile,
 };
 use superluna_script_rhai::RhaiBackend;
 
@@ -46,6 +47,7 @@ mod embedded {
     )];
     pub const TILES_MEADOW: &[u8] = include_bytes!("../../../content/tilesets/meadow.png");
     pub const TILES_SEMISOLIDS: &[u8] = include_bytes!("../../../content/tilesets/semisolids.png");
+    pub const TILES_SLOPES: &[u8] = include_bytes!("../../../content/tilesets/slopes.png");
     pub const BG_SKY: &[u8] = include_bytes!("../../../content/tilesets/meadow_sky.png");
     pub const BG_HILLS_FAR: &[u8] =
         include_bytes!("../../../content/tilesets/meadow_hills_far.png");
@@ -62,6 +64,7 @@ mod embedded {
 struct Art {
     tiles: Texture2D,
     semisolids: Texture2D,
+    slopes: Texture2D,
     sky: Texture2D,
     hills_far: Texture2D,
     hills_near: Texture2D,
@@ -98,6 +101,7 @@ impl Art {
         Self {
             tiles: load_texture_asset("tilesets/meadow.png", embedded::TILES_MEADOW),
             semisolids: load_texture_asset("tilesets/semisolids.png", embedded::TILES_SEMISOLIDS),
+            slopes: load_texture_asset("tilesets/slopes.png", embedded::TILES_SLOPES),
             sky: load_texture_asset("tilesets/meadow_sky.png", embedded::BG_SKY),
             hills_far: load_texture_asset("tilesets/meadow_hills_far.png", embedded::BG_HILLS_FAR),
             hills_near: load_texture_asset(
@@ -831,6 +835,28 @@ impl SprintFx {
                     max_life: 12,
                 });
             }
+        } else if s.status == Status::Playing && p.sliding && p.on_ground && p.vx.abs() > 140 {
+            // Cozy sunlit dust puffs kicked up behind the sliding fox's boots.
+            if s.frame.is_multiple_of(4) {
+                let px = p.x as f32 / SUB as f32;
+                let py = p.y as f32 / SUB as f32;
+                let pw = game.feel.player_w as f32;
+                let ph = game.player_h_px() as f32;
+                let dir = if p.vx < 0 { -1.0 } else { 1.0 };
+                let tail_x = if dir > 0.0 { px } else { px + pw - 2.0 };
+                let jitter = self.next_unit() * 0.35;
+                self.particles.push(SprintParticle {
+                    x: tail_x,
+                    y: py + ph - 3.0,
+                    vx: -dir * (0.35 + jitter),
+                    vy: -0.35 - jitter * 0.4,
+                    w: 3.0,
+                    h: 3.0,
+                    color: Color::new(0.99, 0.96, 0.85, 0.92),
+                    life: 13,
+                    max_life: 13,
+                });
+            }
         }
 
         self.active = at_top_sprint;
@@ -1314,6 +1340,19 @@ impl DefeatFx {
                     }
                 }
             }
+            // If this removed entity was defeated by the butt-sliding player, treat it as a
+            // knock-kill with tumbling corpse and ascending combo chime.
+            if killer.is_none() && game.state.player.sliding {
+                let p = &game.state.player;
+                let pcx = (p.x + game.feel.player_w * SUB / 2) as f32 / SUB as f32;
+                let pcy = (p.y + game.player_h_sub() / 2) as f32 / SUB as f32;
+                let dx = pcx - old.cx;
+                let dy = pcy - old.cy;
+                if dx.abs() <= 28.0 && dy.abs() <= 28.0 {
+                    let pvx = p.vx as f32 / SUB as f32;
+                    killer = Some((0, pcx, pcy, pvx, dx * dx + dy * dy));
+                }
+            }
             // If this removed entity was itself a carried roller destroyed on impact with a
             // removed enemy, tumble it away from that enemy as well.
             if killer.is_none() && old.is_carried_roller {
@@ -1416,9 +1455,12 @@ impl DefeatFx {
             }
         }
 
-        // Reset combo counters for shells that stopped moving or left the level.
-        self.shell_combos
-            .retain(|id, _| curr.iter().any(|c| c.id == *id && c.is_moving_shell));
+        // Reset combo counters for shells that stopped moving or left the level, and for the
+        // sliding player (id 0) once the slide ends.
+        let player_sliding = game.state.player.sliding;
+        self.shell_combos.retain(|id, _| {
+            (*id == 0 && player_sliding) || curr.iter().any(|c| c.id == *id && c.is_moving_shell)
+        });
         self.compact_pulses
             .retain(|id, _| curr.iter().any(|c| c.id == *id));
         self.prev = curr;
@@ -1864,13 +1906,13 @@ impl LevelClearFx {
 
     fn find_ground_y(game: &Game, px: f32, feet_y: f32) -> f32 {
         let lvl = &game.level;
-        let col = ((px + game.feel.player_w as f32 * 0.5) as i32).div_euclid(TILE_PX);
+        let center_sub = ((px + game.feel.player_w as f32 * 0.5) * SUB as f32) as i32;
+        let col = center_sub.div_euclid(superluna_core::TILE);
+        let lx = center_sub.rem_euclid(superluna_core::TILE);
         let start_row = (feet_y.floor() as i32).div_euclid(TILE_PX).max(0);
         for r in start_row..lvl.height {
-            if matches!(lvl.tile(col, r), Tile::Solid | Tile::Platform)
-                || lvl.has_semisolid_top(col, r)
-            {
-                return (r * TILE_PX) as f32;
+            if let Some(sy) = lvl.surface_y_at(col, r, lx) {
+                return sy as f32 / SUB as f32;
             }
         }
         feet_y
@@ -2129,7 +2171,9 @@ fn player_fox_frame(game: &Game) -> usize {
         Status::Won => 8,
         Status::Dead => 7,
         Status::Playing => {
-            if p.crouching {
+            if p.sliding {
+                17
+            } else if p.crouching {
                 9
             } else if !p.on_ground {
                 if carrying {
@@ -2588,14 +2632,44 @@ fn draw_semisolid_tile(art: &Art, tx: i32, ty: i32, x: f32, y: f32) {
     );
 }
 
+fn slope_tile_col(kind: SlopeKind) -> i32 {
+    match kind {
+        SlopeKind::SteepUp => 0,
+        SlopeKind::SteepDown => 1,
+        SlopeKind::GentleUpLow => 2,
+        SlopeKind::GentleUpHigh => 3,
+        SlopeKind::GentleDownHigh => 4,
+        SlopeKind::GentleDownLow => 5,
+    }
+}
+
+fn draw_slope_tile(art: &Art, kind: SlopeKind, style_row: i32, x: f32, y: f32) {
+    let t = TILE_PX as f32;
+    draw_texture_ex(
+        &art.slopes,
+        x,
+        y,
+        WHITE,
+        DrawTextureParams {
+            source: Some(Rect::new(
+                slope_tile_col(kind) as f32 * t,
+                style_row as f32 * t,
+                t,
+                t,
+            )),
+            ..Default::default()
+        },
+    );
+}
+
 fn draw_semisolids(game: &Game, art: &Art, cx: i32, cy: i32, c0: i32, r0: i32) {
     let c1 = c0 + SCREEN_W / TILE_PX + 1;
     let r1 = r0 + SCREEN_H / TILE_PX + 1;
     for ss in &game.level.semisolids {
-        let row_base = match ss.style.as_str() {
-            "moss" => 2,
-            "timber" => 4,
-            _ => 0,
+        let (row_base, slope_row) = match ss.style.as_str() {
+            "moss" => (2, 4),
+            "timber" => (4, 6),
+            _ => (0, 2),
         };
         let min_c = ss.x.max(c0);
         let max_c = (ss.x + ss.w - 1).min(c1);
@@ -2604,21 +2678,45 @@ fn draw_semisolids(game: &Game, art: &Art, cx: i32, cy: i32, c0: i32, r0: i32) {
         if min_c > max_c || min_r > max_r {
             continue;
         }
+        let left_sloped = ss.left_slope != SemiSolidSlope::None;
+        let right_sloped = ss.right_slope != SemiSolidSlope::None;
         for r in min_r..=max_r {
-            let ty = if r == ss.y { row_base } else { row_base + 1 };
             let y = (r * TILE_PX - cy) as f32;
             for c in min_c..=max_c {
-                let tx = if ss.w == 1 {
-                    4
-                } else if c == ss.x {
-                    0
-                } else if c == ss.x + ss.w - 1 {
-                    3
-                } else {
-                    1 + (c - ss.x).rem_euclid(2)
-                };
                 let x = (c * TILE_PX - cx) as f32;
-                draw_semisolid_tile(art, tx, ty, x, y);
+                match ss.cell_at(c, r) {
+                    SemiSolidCell::Empty => {}
+                    SemiSolidCell::Slope(kind) => {
+                        draw_slope_tile(art, kind, slope_row, x, y);
+                    }
+                    SemiSolidCell::FlatTop => {
+                        let left_edge = c == ss.x && !left_sloped;
+                        let right_edge = c == ss.x + ss.w - 1 && !right_sloped;
+                        let tx = match (left_edge, right_edge) {
+                            (true, true) => 4,
+                            (true, false) => 0,
+                            (false, true) => 3,
+                            (false, false) => 1 + (c - ss.x).rem_euclid(2),
+                        };
+                        draw_semisolid_tile(art, tx, row_base, x, y);
+                    }
+                    SemiSolidCell::Body => {
+                        let tx = if ss.w == 1 {
+                            4
+                        } else if c == ss.x {
+                            0
+                        } else if c == ss.x + ss.w - 1 {
+                            3
+                        } else {
+                            1 + (c - ss.x).rem_euclid(2)
+                        };
+                        draw_semisolid_tile(art, tx, row_base + 1, x, y);
+                        // Seamlessly continue the diagonal grass/deck lip from a slope tile above.
+                        if let SemiSolidCell::Slope(kind) = ss.cell_at(c, r - 1) {
+                            draw_slope_tile(art, kind, slope_row + 1, x, y);
+                        }
+                    }
+                }
             }
         }
     }
@@ -2894,10 +2992,16 @@ fn draw_world(
             let y = (r * TILE_PX - cy) as f32;
             match game.level.tile(c, r) {
                 Tile::Solid => {
-                    let top_open = game.level.tile(c, r - 1) != Tile::Solid;
-                    let left_open = c > 0 && game.level.tile(c - 1, r) != Tile::Solid;
-                    let right_open =
-                        c + 1 < game.level.width && game.level.tile(c + 1, r) != Tile::Solid;
+                    let above = game.level.tile(c, r - 1);
+                    let top_open = !matches!(above, Tile::Solid | Tile::Slope(_));
+                    let left_tile = game.level.tile(c - 1, r);
+                    let right_tile = game.level.tile(c + 1, r);
+                    let left_open = c > 0
+                        && !matches!(left_tile, Tile::Solid)
+                        && !matches!(left_tile, Tile::Slope(k) if k.crests_right());
+                    let right_open = c + 1 < game.level.width
+                        && !matches!(right_tile, Tile::Solid)
+                        && !matches!(right_tile, Tile::Slope(k) if k.crests_left());
                     if top_open {
                         let tx = match (left_open, right_open) {
                             (true, true) => 4,
@@ -2928,6 +3032,10 @@ fn draw_world(
                         };
                         draw_tile(art, tx, 1, x, y);
                     }
+                    // Seamlessly continue the diagonal turf lip from a solid slope tile above.
+                    if let Tile::Slope(kind) = above {
+                        draw_slope_tile(art, kind, 1, x, y);
+                    }
                 }
                 Tile::Platform => {
                     let left_open = game.level.tile(c - 1, r) != Tile::Platform;
@@ -2943,6 +3051,9 @@ fn draw_world(
                         let ivy = 5 + (c * 3 + r).rem_euclid(3);
                         draw_tile(art, ivy, 2, x, y + 10.0);
                     }
+                }
+                Tile::Slope(kind) => {
+                    draw_slope_tile(art, kind, 0, x, y);
                 }
                 Tile::Goal => {
                     let top_of_goal = game.level.tile(c, r - 1) != Tile::Goal;
@@ -3790,5 +3901,65 @@ mod tests {
         );
         assert_eq!(game.state.coins, 1);
         assert_eq!(game.state.moon_coins, 1);
+    }
+
+    #[test]
+    fn slope_slide_uses_slide_pose_spawns_dust_and_combo_knocks_enemies() {
+        let loaded = load_embedded();
+        let rows = [
+            "........................",
+            "........................",
+            "........................",
+            "..P.....................",
+            "####....................",
+            "####....................",
+            "####....................",
+            "####.......w...r........",
+            "########################",
+        ];
+        let ron = format!(
+            "(id: \"slide-fx\", name: \"Slide FX\", legend: {{ 'w': \"walker\", 'r': \"roller\" }}, slopes: [(x: 4, y: 7, rise: 4, dir: -1, grade: Steep)], rows: [{}])",
+            rows.iter()
+                .map(|r| format!("{r:?}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let level = Arc::new(Level::parse(&ron, embedded::ENTITIES).unwrap());
+        let mut game = Game::new(level, loaded.feel.clone(), 0, &loaded.scripts);
+        let mut sprint_fx = SprintFx::new();
+        let mut defeat_fx = DefeatFx::new();
+        defeat_fx.sync(&game);
+
+        let mut saw_slide_frame = false;
+        let mut saw_dust = false;
+        let mut sfx_log = Vec::new();
+        let mut slid = false;
+        for _ in 0..100 {
+            let inp = if game.state.player.ground_slope.is_some() || slid {
+                slid = true;
+                Buttons::DOWN
+            } else {
+                Buttons::RIGHT
+            };
+            game.step(inp, &loaded.scripts);
+            sprint_fx.step(&game);
+            if let Some(sfx) = defeat_fx.step(&game) {
+                sfx_log.push(sfx);
+            }
+            if game.state.player.sliding {
+                assert_eq!(player_fox_frame(&game), 17);
+                saw_slide_frame = true;
+            }
+            if !sprint_fx.particles.is_empty() {
+                saw_dust = true;
+            }
+        }
+        assert!(saw_slide_frame, "butt-slide should use fox frame 17");
+        assert!(saw_dust, "butt-slide should kick up dust puffs");
+        assert_eq!(
+            sfx_log,
+            vec![DefeatSfx::Knock(0), DefeatSfx::Knock(1)],
+            "butt-sliding through two enemies should trigger ascending knock combo chimes"
+        );
     }
 }

@@ -7,7 +7,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use superluna_core::script_api::NoScripts;
-use superluna_core::{Buttons, CoinKind, Game, Level, SCREEN_H, SCREEN_W, SUB, TILE_PX, Tile};
+use superluna_core::{
+    Buttons, CoinKind, Game, Level, SCREEN_H, SCREEN_W, SUB, SemiSolidCell, SlopeKind, TILE_PX,
+    Tile,
+};
 
 /// One frame of ground-truth kinematics.
 #[derive(Clone, Debug)]
@@ -265,13 +268,52 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
     let c0 = cx.div_euclid(TILE_PX);
     let r0 = cy.div_euclid(TILE_PX);
 
+    let draw_slope_tile =
+        |buf: &mut [u8], tx: i32, ty: i32, kind: SlopeKind, body: [u8; 3], top_col: [u8; 3]| {
+            for lx in 0..TILE_PX {
+                let sx = tx + lx;
+                if !(0..SCREEN_W).contains(&sx) {
+                    continue;
+                }
+                let surf_y = kind.surface_offset(lx * SUB + SUB / 2).div_euclid(SUB);
+                for ly in surf_y.max(0)..TILE_PX {
+                    let sy = ty + ly;
+                    if !(0..SCREEN_H).contains(&sy) {
+                        continue;
+                    }
+                    let rgb = if ly < surf_y + 4 { top_col } else { body };
+                    let idx = ((sy * SCREEN_W + sx) * 3) as usize;
+                    buf[idx..idx + 3].copy_from_slice(&rgb);
+                }
+            }
+        };
+
     for ss in &game.level.semisolids {
-        let sx = ss.x * TILE_PX - cx;
-        let sy = ss.y * TILE_PX - cy;
-        let sw = ss.w * TILE_PX;
-        let sh = ss.h * TILE_PX;
-        fill_rect(&mut buf, sx, sy, sw, sh, SEMISOLID_BODY);
-        fill_rect(&mut buf, sx, sy, sw, 5, SEMISOLID_TOP);
+        for r in ss.y..ss.y + ss.h {
+            let ty = r * TILE_PX - cy;
+            if ty + TILE_PX <= 0 || ty >= SCREEN_H {
+                continue;
+            }
+            for c in ss.x..ss.x + ss.w {
+                let tx = c * TILE_PX - cx;
+                if tx + TILE_PX <= 0 || tx >= SCREEN_W {
+                    continue;
+                }
+                match ss.cell_at(c, r) {
+                    SemiSolidCell::Empty => {}
+                    SemiSolidCell::FlatTop => {
+                        fill_rect(&mut buf, tx, ty, TILE_PX, TILE_PX, SEMISOLID_BODY);
+                        fill_rect(&mut buf, tx, ty, TILE_PX, 5, SEMISOLID_TOP);
+                    }
+                    SemiSolidCell::Slope(kind) => {
+                        draw_slope_tile(&mut buf, tx, ty, kind, SEMISOLID_BODY, SEMISOLID_TOP);
+                    }
+                    SemiSolidCell::Body => {
+                        fill_rect(&mut buf, tx, ty, TILE_PX, TILE_PX, SEMISOLID_BODY);
+                    }
+                }
+            }
+        }
     }
 
     for r in r0..=r0 + SCREEN_H / TILE_PX + 1 {
@@ -325,6 +367,9 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
                     // Plank seam so platform tiles also have unique 2D features.
                     let notch = (tile_hash(c, r, 1, 1) % 12) as i32 + 2;
                     fill_rect(&mut buf, tx + notch, ty, 2, 5, [158, 134, 80]);
+                }
+                Tile::Slope(kind) => {
+                    draw_slope_tile(&mut buf, tx, ty, kind, SOLID, SOLID_TOP);
                 }
                 Tile::Goal => {
                     fill_rect(&mut buf, tx + 6, ty, 4, TILE_PX, GOAL);

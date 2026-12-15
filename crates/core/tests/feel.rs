@@ -90,6 +90,18 @@ struct Targets {
     crouch_run_slide_px: (i32, i32),
     crouch_sprint_slide_frames: (i32, i32),
     crouch_sprint_slide_px: (i32, i32),
+
+    // 13. Slopes & downhill slope-sliding
+    slope45_uphill_walk_subpx: (i32, i32),
+    slope45_uphill_run_subpx: (i32, i32),
+    slope45_downhill_walk_subpx: (i32, i32),
+    slope45_downhill_run_subpx: (i32, i32),
+    slope45_neutral_slip_subpx: (i32, i32),
+    slope45_slide_max_subpx: (i32, i32),
+    slope45_slide_frames_to_90pct: (i32, i32),
+    slope45_slide_flat_stop_frames: (i32, i32),
+    slope45_slide_flat_stop_px: (i32, i32),
+    slope45_slide_jump_height_px: (i32, i32),
 }
 
 fn feel() -> Arc<Feel> {
@@ -1116,4 +1128,223 @@ fn crouch_jump_keeps_compact_hitbox_until_landing() {
         }
     }
     assert!(air_checked > 10 && landed_crouched);
+}
+
+/// Long 45-degree hill arena: flat runway -> 12-tile 1:1 uphill -> flat crest -> 12-tile 1:1 downhill -> long flat runout.
+fn steep_hill_arena(start_col: usize, start_row: usize) -> Arc<Level> {
+    let w = 120;
+    let h = 24;
+    let mut rows = vec![".".repeat(w); h];
+    rows[start_row].replace_range(start_col..start_col + 1, "P");
+    // Flat crest solid tiles at cols 26..36, rows 10..22.
+    for row in rows.iter_mut().take(22).skip(10) {
+        row.replace_range(26..36, "##########");
+    }
+    rows[22] = "#".repeat(w);
+    rows[23] = "#".repeat(w);
+    let file = format!(
+        "(id: \"hill\", name: \"Hill\", slopes: [
+            (x: 14, y: 21, rise: 12, dir: 1, grade: Steep),
+            (x: 36, y: 21, rise: 12, dir: -1, grade: Steep),
+        ], rows: [{}])",
+        rows.iter()
+            .map(|r| format!("{r:?}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    Arc::new(Level::parse(&file, "{}").unwrap())
+}
+
+#[test]
+fn slopes_feel_targets() {
+    let t = targets();
+
+    // 1. Uphill walk & run steady-state speeds on a 1:1 slope.
+    let mut g = game(steep_hill_arena(10, 21));
+    let mut slope_frames = 0;
+    let mut steady_up_walk = 0;
+    for _ in 0..140 {
+        g.step(b("R"), &NoScripts);
+        if g.state.player.ground_slope.is_some() {
+            slope_frames += 1;
+            if slope_frames >= 20 {
+                steady_up_walk = g.state.player.vx;
+            }
+        }
+    }
+    assert!(slope_frames >= 20);
+    in_range(
+        "slope45_uphill_walk_subpx",
+        steady_up_walk,
+        t.slope45_uphill_walk_subpx,
+    );
+
+    let mut g = game(steep_hill_arena(10, 21));
+    let mut slope_frames = 0;
+    let mut steady_up_run = 0;
+    for _ in 0..100 {
+        g.step(b("RX"), &NoScripts);
+        if g.state.player.ground_slope.is_some() {
+            slope_frames += 1;
+            if slope_frames >= 20 {
+                steady_up_run = g.state.player.vx;
+            }
+        }
+    }
+    assert!(slope_frames >= 20);
+    in_range(
+        "slope45_uphill_run_subpx",
+        steady_up_run,
+        t.slope45_uphill_run_subpx,
+    );
+
+    // 2. Downhill walk, run, and neutral slip on a 1:1 slope (descending right from crest col 34).
+    let mut g = game(steep_hill_arena(34, 9));
+    let mut max_down_walk = 0;
+    let mut left_ground_on_slope = false;
+    for _ in 0..70 {
+        g.step(b("R"), &NoScripts);
+        if g.state.player.ground_slope.is_some() {
+            max_down_walk = max_down_walk.max(g.state.player.vx);
+        } else if g.state.player.x > 36 * TILE_PX * SUB && g.state.player.x < 47 * TILE_PX * SUB {
+            left_ground_on_slope = true;
+        }
+    }
+    assert!(
+        !left_ground_on_slope,
+        "walking downhill should stay smoothly snapped to the slope"
+    );
+    in_range(
+        "slope45_downhill_walk_subpx",
+        max_down_walk,
+        t.slope45_downhill_walk_subpx,
+    );
+
+    let mut g = game(steep_hill_arena(34, 9));
+    let mut max_down_run = 0;
+    for _ in 0..60 {
+        g.step(b("RX"), &NoScripts);
+        if g.state.player.ground_slope.is_some() {
+            max_down_run = max_down_run.max(g.state.player.vx);
+        }
+    }
+    in_range(
+        "slope45_downhill_run_subpx",
+        max_down_run,
+        t.slope45_downhill_run_subpx,
+    );
+
+    // Neutral slip: step onto the 1:1 slope, then release all buttons and measure steady slip speed.
+    let mut g = game(steep_hill_arena(35, 9));
+    for _ in 0..16 {
+        g.step(b("R"), &NoScripts);
+    }
+    for _ in 0..45 {
+        g.step(Buttons::NONE, &NoScripts);
+    }
+    assert!(g.state.player.ground_slope.is_some());
+    in_range(
+        "slope45_neutral_slip_subpx",
+        g.state.player.vx,
+        t.slope45_neutral_slip_subpx,
+    );
+
+    // 3. Butt-slide acceleration, peak speed, latch on release, and flat carry-out glide.
+    let mut g = game(steep_hill_arena(35, 9));
+    // Walk just onto the top of the downhill slope, then zero vx so slide accelerates from rest.
+    for _ in 0..20 {
+        g.step(b("R"), &NoScripts);
+        if g.state.player.ground_slope.is_some() {
+            break;
+        }
+    }
+    g.state.player.vx = 0;
+    assert!(g.state.player.ground_slope.is_some());
+
+    // Tap Down for 2 frames then release: slide must stay latched down the slope and onto flat ground.
+    let mut peak_slide = 0;
+    let mut frames_to_90 = None;
+    let target_90 = g.feel.slope_slide_max * 9 / 10;
+    let mut flat_start: Option<(i32, i32)> = None;
+    let mut flat_frames = 0;
+    let mut flat_stop_px = 0;
+    for f_idx in 1..=160 {
+        let inp = if f_idx <= 2 { b("D") } else { Buttons::NONE };
+        g.step(inp, &NoScripts);
+        assert!(
+            g.state.player.on_ground,
+            "sliding down 45-deg slope onto flat ground should stay grounded (frame {f_idx})"
+        );
+        if g.state.player.ground_slope.is_some() {
+            assert!(
+                g.state.player.sliding,
+                "slide should stay latched after releasing Down"
+            );
+            peak_slide = peak_slide.max(g.state.player.vx);
+            if frames_to_90.is_none() && g.state.player.vx >= target_90 {
+                frames_to_90 = Some(f_idx);
+            }
+        } else if let Some((start_f, start_x)) = flat_start {
+            if !g.state.player.sliding {
+                flat_frames = f_idx - start_f;
+                flat_stop_px = (g.state.player.x - start_x).div_euclid(SUB);
+                break;
+            }
+        } else if g.state.player.x > 47 * TILE_PX * SUB {
+            flat_start = Some((f_idx, g.state.player.x));
+        }
+    }
+    in_range(
+        "slope45_slide_max_subpx",
+        peak_slide,
+        t.slope45_slide_max_subpx,
+    );
+    in_range(
+        "slope45_slide_frames_to_90pct",
+        frames_to_90.expect("reached 90% slide speed"),
+        t.slope45_slide_frames_to_90pct,
+    );
+    in_range(
+        "slope45_slide_flat_stop_frames",
+        flat_frames,
+        t.slope45_slide_flat_stop_frames,
+    );
+    in_range(
+        "slope45_slide_flat_stop_px",
+        flat_stop_px,
+        t.slope45_slide_flat_stop_px,
+    );
+
+    // 4. Jump out of peak slope slide: exits slide, preserves full slide vx, reaches target height.
+    let mut g = game(steep_hill_arena(35, 9));
+    for _ in 0..20 {
+        g.step(b("R"), &NoScripts);
+        if g.state.player.ground_slope.is_some() {
+            break;
+        }
+    }
+    g.state.player.vx = 0;
+    for _ in 0..24 {
+        g.step(b("D"), &NoScripts);
+    }
+    let vx_before = g.state.player.vx;
+    assert!(g.state.player.sliding && vx_before >= g.feel.slope_slide_max);
+    let feet0 = g.state.player.y + g.player_h_sub();
+    g.step(b("J"), &NoScripts);
+    assert!(!g.state.player.sliding, "jumping exits slope slide");
+    assert_eq!(
+        g.state.player.vx, vx_before,
+        "jump preserves full slide momentum"
+    );
+    let mut min_feet = feet0;
+    for _ in 0..36 {
+        g.step(b("J"), &NoScripts);
+        min_feet = min_feet.min(g.state.player.y + g.player_h_sub());
+    }
+    let jump_height_px = (feet0 - min_feet).div_euclid(SUB);
+    in_range(
+        "slope45_slide_jump_height_px",
+        jump_height_px,
+        t.slope45_slide_jump_height_px,
+    );
 }

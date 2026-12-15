@@ -1,21 +1,25 @@
-// Meadow 1: running, short and long jumps, layered semi-solids, coins & Moon Coins,
+// Meadow 1: running, short and long jumps, solid & semi-solid slopes, coins & Moon Coins,
 // carryable items, and an optional high shell-jump route near the end.
 (
     id: "meadow-1",
     name: "Meadow 1",
     music: Some("02-whimsical-hillside.mp3"),
     legend: { 'w': "walker", 'h': "hopper", 'r': "roller", 's': "stone" },
+    slopes: [
+        // Gentle 2:1 solid ramp leading up onto the mid-left plateau
+        (x: 32, y: 12, rise: 2, dir: 1, grade: Gentle),
+    ],
     semisolids: [
-        // Opening overlapping meadow & moss hills
-        (x: 7, y: 8, w: 6, h: 6, style: "moss"),
-        (x: 5, y: 10, w: 5, h: 4, style: "meadow"),
+        // Opening overlapping sloped hills (gentle meadow ramp up, steep moss slide ramp down)
+        (x: 7, y: 8, w: 9, h: 6, style: "moss", right_slope: Steep(4)),
+        (x: 4, y: 10, w: 7, h: 4, style: "meadow", left_slope: Gentle(2)),
         // Timber scaffold near the stone block
         (x: 25, y: 9, w: 5, h: 5, style: "timber"),
-        // Mid-level layered ridge (moss ridge behind meadow step-up)
-        (x: 58, y: 8, w: 8, h: 6, style: "moss"),
-        (x: 51, y: 10, w: 9, h: 4, style: "meadow"),
-        // Final-stretch meadow mound along the lower route
-        (x: 106, y: 10, w: 7, h: 4, style: "meadow"),
+        // Mid-level layered rolling ridge (steep meadow step-up + gentle/steep moss hill)
+        (x: 56, y: 8, w: 12, h: 6, style: "moss", left_slope: Gentle(2), right_slope: Steep(3)),
+        (x: 49, y: 10, w: 10, h: 4, style: "meadow", left_slope: Steep(2)),
+        // Final-stretch rolling meadow hill along the lower route (slide into the last walker!)
+        (x: 104, y: 10, w: 11, h: 4, style: "meadow", left_slope: Gentle(2), right_slope: Steep(2)),
     ],
     rows: [
         "................................................................................................................................",
@@ -30,7 +34,7 @@
         ".....................o.......................o.......ooo.................o....................##...o.........ooo........G.......",
         "....................o.o.....................o.o.........................o.o.......................o.o.==................G.......",
         "....................................#####...............................................................................G.......",
-        "..P...........r...........s.....w...#####.........................h...........r................................w........G.......",
+        "..P...........r...........s...w.....#####.........................h...........r....................................w....G.......",
         "####################...##################......########################...######################......##########################",
         "####################...##################......########################...######################......##########################",
     ],

@@ -46,4 +46,16 @@
     camera_lead: 14,
     camera_deadzone: 34,
     camera_speed: 1152,       // 4.5 px/frame max catch-up pan
+
+    // Slopes (1:1 steep & 2:1 gentle) and downhill slope-sliding.
+    slope45_uphill_pct: 73,
+    slope21_uphill_pct: 88,
+    slope45_downhill_walk_max: 552,
+    slope45_downhill_run_max: 616,
+    slope45_neutral_slip_max: 240,
+    slope45_neutral_accel: 12,
+    slope_slide_max: 768,         // 3.00 px/frame peak slide speed
+    slope45_slide_accel: 38,
+    slope21_slide_accel: 22,
+    slope_slide_flat_decel: 16,
 )

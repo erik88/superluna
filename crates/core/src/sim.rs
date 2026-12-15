@@ -1,4 +1,6 @@
-use crate::{Buttons, CoinKind, Feel, Level, SCREEN_H, SCREEN_W, TILE, Tile, fnv1a};
+use crate::{
+    Buttons, CoinKind, Feel, FloorSurface, Level, SCREEN_H, SCREEN_W, SlopeKind, TILE, Tile, fnv1a,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,6 +38,20 @@ pub struct Player {
     /// Whether the player is currently crouched (compact hitbox for 1-tile gaps).
     #[serde(default)]
     pub crouching: bool,
+    /// Whether the player is currently butt-sliding (initiated by pressing Down on a slope,
+    /// carrying momentum onto flat ground until stopping, jumping, or steering uphill).
+    #[serde(default)]
+    pub sliding: bool,
+    /// Slope tile currently beneath the player's feet while grounded, if any.
+    #[serde(default)]
+    pub ground_slope: Option<SlopeKind>,
+}
+
+impl Player {
+    /// Whether the player currently uses the compact hitbox height (crouching or slope-sliding).
+    pub fn is_compact(&self) -> bool {
+        self.crouching || self.sliding
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,9 +130,25 @@ struct Contacts {
     ground: bool,
     left: bool,
     right: bool,
+    slope: Option<SlopeKind>,
 }
 
-/// Move a box through the level one axis at a time. Speeds must stay below one tile per frame.
+/// Unclamped slope surface Y (sub-pixels) at world sub-pixel X, for one-way plane side checks.
+fn slope_plane_y(col: i32, row: i32, kind: SlopeKind, world_x: i32) -> i32 {
+    let lx = world_x - col * TILE;
+    let top = row * TILE;
+    match kind {
+        SlopeKind::SteepUp => top + TILE - lx,
+        SlopeKind::SteepDown => top + lx,
+        SlopeKind::GentleUpLow => top + TILE - lx.div_euclid(2),
+        SlopeKind::GentleUpHigh => top + TILE / 2 - lx.div_euclid(2),
+        SlopeKind::GentleDownHigh => top + lx.div_euclid(2),
+        SlopeKind::GentleDownLow => top + TILE / 2 + lx.div_euclid(2),
+    }
+}
+
+/// Move a box through the level one axis at a time, supporting solid and semi-solid slopes.
+/// Speeds must stay below one tile per frame.
 #[allow(clippy::too_many_arguments)]
 fn move_body(
     level: &Level,
@@ -127,6 +159,8 @@ fn move_body(
     h: i32,
     vx: &mut i32,
     vy: &mut i32,
+    was_on_ground: bool,
+    prev_slope: Option<SlopeKind>,
 ) -> Contacts {
     let mut c = Contacts::default();
     let rows = |y: i32| y.div_euclid(TILE)..=(y + h - 1).div_euclid(TILE);
@@ -134,16 +168,37 @@ fn move_body(
 
     // Horizontal.
     let orig_x = *x;
+    let orig_y = *y;
+    let bottom_row = (orig_y + h - 1).div_euclid(TILE);
     let mut nx = orig_x + *vx;
     if *vx > 0 {
         let col = (nx + w - 1).div_euclid(TILE);
-        if rows(*y).any(|r| level.tile(col, r) == Tile::Solid) {
+        let blocked = rows(orig_y).any(|r| match level.tile(col, r) {
+            Tile::Solid => {
+                // Allow ascending cleanly off the crest of a right-rising slope onto flat solid
+                // ground or into the next ramp tile above solid fill.
+                let crest_pass = r == bottom_row
+                    && level.has_slope_cresting_right(col - 1, r)
+                    && level.tile(col, r - 1) != Tile::Solid;
+                !crest_pass
+            }
+            Tile::Slope(kind) => {
+                // Block on the vertical tall back-wall of a left-cresting solid slope only when
+                // entering it from outside its left edge below its top without a connecting slope.
+                kind.crests_left()
+                    && orig_x + w <= col * TILE
+                    && orig_y + h > r * TILE
+                    && !level.has_slope_cresting_right(col - 1, r)
+            }
+            _ => false,
+        });
+        if blocked {
             nx = col * TILE - w;
             *vx = 0;
             c.right = true;
         }
         for &(bx, by, _bw, bh) in solids {
-            if *y < by + bh && by < *y + h && orig_x + w <= bx && nx + w > bx {
+            if orig_y < by + bh && by < orig_y + h && orig_x + w <= bx && nx + w > bx {
                 nx = bx - w;
                 *vx = 0;
                 c.right = true;
@@ -152,13 +207,28 @@ fn move_body(
         *x = nx;
     } else if *vx < 0 {
         let col = nx.div_euclid(TILE);
-        if rows(*y).any(|r| level.tile(col, r) == Tile::Solid) {
+        let blocked = rows(orig_y).any(|r| match level.tile(col, r) {
+            Tile::Solid => {
+                let crest_pass = r == bottom_row
+                    && level.has_slope_cresting_left(col + 1, r)
+                    && level.tile(col, r - 1) != Tile::Solid;
+                !crest_pass
+            }
+            Tile::Slope(kind) => {
+                kind.crests_right()
+                    && orig_x >= (col + 1) * TILE
+                    && orig_y + h > r * TILE
+                    && !level.has_slope_cresting_left(col + 1, r)
+            }
+            _ => false,
+        });
+        if blocked {
             nx = (col + 1) * TILE;
             *vx = 0;
             c.left = true;
         }
         for &(bx, by, bw, bh) in solids {
-            if *y < by + bh && by < *y + h && orig_x >= bx + bw && nx < bx + bw {
+            if orig_y < by + bh && by < orig_y + h && orig_x >= bx + bw && nx < bx + bw {
                 nx = bx + bw;
                 *vx = 0;
                 c.left = true;
@@ -167,32 +237,144 @@ fn move_body(
         *x = nx;
     }
 
-    // Vertical.
-    let orig_y = *y;
+    // Vertical + slope surface resolution.
     let mut ny = orig_y + *vy;
-    if *vy > 0 {
-        let old_bottom = orig_y + h - 1;
-        let row = (ny + h - 1).div_euclid(TILE);
-        let top = row * TILE;
-        let lands = cols(*x).any(|col| match level.tile(col, row) {
-            Tile::Solid => true,
-            Tile::Platform => old_bottom < top,
-            _ => level.has_semisolid_top(col, row) && old_bottom < top,
-        });
-        if lands {
-            ny = top - h;
-            *vy = 0;
-            c.ground = true;
+    if *vy >= 0 {
+        let old_bottom = orig_y + h;
+        let new_bottom = ny + h;
+        let foot_x = *x + w / 2;
+        let old_foot_x = orig_x + w / 2;
+        let foot_col = foot_x.div_euclid(TILE);
+        let foot_lx = foot_x.rem_euclid(TILE);
+        let vx_abs = (*x - orig_x).abs();
+        let snap_down = if was_on_ground {
+            (vx_abs + 8 * SUB).min(TILE)
+        } else {
+            0
+        };
+        let snap_up = if was_on_ground { TILE } else { 0 };
+
+        // 1. Check slope surfaces (solid & semi-solid) at foot center.
+        let r_min = (old_bottom - snap_up).div_euclid(TILE);
+        let r_max = (new_bottom + snap_down).div_euclid(TILE);
+        let mut best_slope: Option<(i32, SlopeKind)> = None;
+        for r in r_min..=r_max {
+            level.for_each_surface_at(foot_col, r, |surf| {
+                let FloorSurface::Slope { kind, solid } = surf else {
+                    return;
+                };
+                let sy = r * TILE + kind.surface_offset(foot_lx);
+                if was_on_ground {
+                    if sy < old_bottom - snap_up || sy > new_bottom + snap_down {
+                        return;
+                    }
+                    // For one-way semi-solid slopes, avoid snapping up onto a slope strictly above
+                    // us unless our previous feet were already at/above its plane (or we are
+                    // continuing along an adjacent slope).
+                    if !solid && prev_slope.is_none() {
+                        let prev_sy = slope_plane_y(foot_col, r, kind, old_foot_x);
+                        if old_bottom > prev_sy + 6 * SUB {
+                            return;
+                        }
+                    }
+                } else {
+                    // Airborne falling onto a slope.
+                    if new_bottom < sy {
+                        return;
+                    }
+                    if solid {
+                        if old_bottom > sy + TILE / 2 + vx_abs {
+                            return;
+                        }
+                    } else {
+                        let prev_sy = slope_plane_y(foot_col, r, kind, old_foot_x);
+                        if old_bottom > prev_sy + 2 * SUB {
+                            return;
+                        }
+                    }
+                }
+                if best_slope.is_none_or(|(by, _)| sy < by) {
+                    best_slope = Some((sy, kind));
+                }
+            });
         }
+
+        if let Some((sy, kind)) = best_slope {
+            let cand_y = sy - h;
+            if cand_y < orig_y && box_hits_solid(level, *x, cand_y, w, orig_y - cand_y) {
+                // Pushing up the slope would clip into an overhead solid ceiling: block X move.
+                if *x > orig_x {
+                    c.right = true;
+                } else if *x < orig_x {
+                    c.left = true;
+                }
+                *x = orig_x;
+                *vx = 0;
+                ny = orig_y;
+                *vy = 0;
+                c.ground = was_on_ground;
+                c.slope = prev_slope;
+            } else {
+                ny = cand_y;
+                *vy = 0;
+                c.ground = true;
+                c.slope = Some(kind);
+            }
+        } else {
+            // 2. Standard flat tile & one-way flat landing.
+            let old_bottom_in = orig_y + h - 1;
+            let row = (ny + h - 1).div_euclid(TILE);
+            let top = row * TILE;
+            let lands = if *vy > 0 {
+                cols(*x).any(|col| match level.tile(col, row) {
+                    Tile::Solid => true,
+                    Tile::Platform => old_bottom_in < top,
+                    _ => level.has_semisolid_top(col, row) && old_bottom_in < top,
+                })
+            } else {
+                false
+            };
+            if lands {
+                ny = top - h;
+                *vy = 0;
+                c.ground = true;
+            } else if was_on_ground && prev_slope.is_some() {
+                // Smoothly snap down onto flat ground/semi-solid when exiting the bottom of a slope.
+                let flat_r_min = (old_bottom - 2 * SUB).div_euclid(TILE);
+                let flat_r_max = (new_bottom + snap_down).div_euclid(TILE);
+                let mut best_flat: Option<i32> = None;
+                for r in flat_r_min..=flat_r_max {
+                    let t = r * TILE;
+                    if t < old_bottom - 2 * SUB || t > new_bottom + snap_down {
+                        continue;
+                    }
+                    let has_flat = cols(*x).any(|col| {
+                        matches!(level.tile(col, r), Tile::Solid | Tile::Platform)
+                            || level.has_semisolid_top(col, r)
+                    });
+                    if has_flat && best_flat.is_none_or(|b| t < b) {
+                        best_flat = Some(t);
+                    }
+                }
+                if let Some(t) = best_flat {
+                    ny = t - h;
+                    *vy = 0;
+                    c.ground = true;
+                }
+            }
+        }
+
+        // Solid entities (e.g. resting stone blocks) can always be landed on, including on slopes.
         for &(bx, by, bw, _bh) in solids {
-            if *x < bx + bw && bx < *x + w && orig_y + h <= by && ny + h > by {
+            if *x < bx + bw && bx < *x + w && orig_y + h <= by && ny + h >= by {
                 ny = by - h;
                 *vy = 0;
                 c.ground = true;
+                c.slope = None;
             }
         }
         *y = ny;
-    } else if *vy < 0 {
+    } else {
         let row = ny.div_euclid(TILE);
         if cols(*x).any(|col| level.tile(col, row) == Tile::Solid) {
             ny = (row + 1) * TILE;
@@ -330,6 +512,8 @@ impl Game {
             carrying: None,
             carry_turn: 0,
             crouching: false,
+            sliding: false,
+            ground_slope: None,
         };
         let entities = level
             .spawns
@@ -396,9 +580,9 @@ impl Game {
         fnv1a(&serde_json::to_vec(&self.state).expect("state serializes"))
     }
 
-    /// Current player hitbox height in pixels (accounts for crouching).
+    /// Current player hitbox height in pixels (accounts for crouching and slope-sliding).
     pub fn player_h_px(&self) -> i32 {
-        self.feel.current_player_h(self.state.player.crouching)
+        self.feel.current_player_h(self.state.player.is_compact())
     }
 
     /// Current player hitbox height in sub-pixels (accounts for crouching).
@@ -465,8 +649,8 @@ impl Game {
         let dir = b.dir_x();
         let running = b.has(Buttons::RUN);
 
-        // Crouch state transitions on the ground, keeping the player's feet anchored.
-        // Airborne crouch (from crouch-jumping or sliding off a ledge) stays latched until landing.
+        // Crouch and slope-slide state transitions on the ground, keeping the player's feet anchored.
+        // Airborne crouch/slide stays latched until landing (or jumping out of a slide).
         let dh = (f.player_h - f.player_crouch_h) * SUB;
         let can_stand = !box_hits_solid_any(
             &self.level,
@@ -477,7 +661,39 @@ impl Game {
             f.player_h * SUB,
         );
         if p.on_ground {
-            if b.has(Buttons::DOWN) {
+            if let Some(slope) = p.ground_slope {
+                let down_dir = slope.downhill_dir();
+                if b.has(Buttons::DOWN) && p.carrying.is_none() {
+                    if !p.is_compact() {
+                        p.y += dh;
+                    }
+                    p.crouching = false;
+                    p.sliding = true;
+                } else if p.sliding && dir == -down_dir {
+                    // Holding uphill cancels slope-sliding and transitions into braking/walking.
+                    p.sliding = false;
+                    if can_stand {
+                        p.y -= dh;
+                    } else {
+                        p.crouching = true;
+                    }
+                } else if p.crouching && !b.has(Buttons::DOWN) && can_stand {
+                    p.y -= dh;
+                    p.crouching = false;
+                }
+            } else if p.sliding {
+                // Carry-out slide on flat ground: stays latched even if Down is released until
+                // velocity reaches zero or player steers against the slide.
+                let cancel = dir != 0 && dir * p.vx < 0 && !b.has(Buttons::DOWN);
+                if p.vx == 0 || cancel {
+                    p.sliding = false;
+                    if b.has(Buttons::DOWN) || !can_stand {
+                        p.crouching = true;
+                    } else {
+                        p.y -= dh;
+                    }
+                }
+            } else if b.has(Buttons::DOWN) {
                 if !p.crouching {
                     p.y += dh;
                     p.crouching = true;
@@ -488,8 +704,9 @@ impl Game {
             }
         }
 
-        let forced_crawl = p.crouching && p.on_ground && !b.has(Buttons::DOWN) && !can_stand;
-        let allow_turn = !p.crouching || !p.on_ground || p.vx == 0 || forced_crawl;
+        let forced_crawl =
+            p.crouching && !p.sliding && p.on_ground && !b.has(Buttons::DOWN) && !can_stand;
+        let allow_turn = !p.sliding && (!p.crouching || !p.on_ground || p.vx == 0 || forced_crawl);
         if dir != 0 && allow_turn {
             if p.carrying.is_some() && dir != p.facing {
                 p.carry_turn = CARRY_TURN_FRAMES;
@@ -500,30 +717,79 @@ impl Game {
         // Sprint momentum charges on the ground while holding run at full run speed,
         // carries through jumps, and resets when skidding.
         if p.on_ground {
-            let skidding = !p.crouching && dir != 0 && p.vx * dir < 0;
-            if !p.crouching && running && !skidding && dir != 0 && p.vx.abs() >= f.run_max {
+            let skidding = !p.crouching && !p.sliding && dir != 0 && p.vx * dir < 0;
+            if !p.crouching
+                && !p.sliding
+                && running
+                && !skidding
+                && dir != 0
+                && p.vx.abs() >= f.run_max
+            {
                 p.sprint_charge = p
                     .sprint_charge
                     .saturating_add(1)
                     .min(f.sprint_charge_frames);
-            } else if skidding {
+            } else if skidding || p.sliding {
                 p.sprint_charge = 0;
             } else {
                 p.sprint_charge = p.sprint_charge.saturating_sub(1);
             }
         }
         let sprinting = running && p.sprint_charge >= f.sprint_charge_frames;
-        let max = if sprinting {
+        let flat_max = if sprinting {
             f.sprint_max
         } else if running {
             f.run_max
         } else {
             f.walk_max
         };
+        let max = if p.on_ground
+            && !p.sliding
+            && !p.crouching
+            && dir != 0
+            && let Some(slope) = p.ground_slope
+        {
+            let down_dir = slope.downhill_dir();
+            if dir == -down_dir {
+                // Uphill: scale flat speed cap by slope grade percentage.
+                let pct = if slope.is_steep() {
+                    f.slope45_uphill_pct
+                } else {
+                    f.slope21_uphill_pct
+                };
+                flat_max * pct / 100
+            } else if slope.is_steep() {
+                // Downhill on 1:1 slope: gravity-assisted walking/running speeds.
+                if sprinting {
+                    f.sprint_max
+                } else if running {
+                    f.slope45_downhill_run_max
+                } else {
+                    f.slope45_downhill_walk_max
+                }
+            } else {
+                flat_max
+            }
+        } else {
+            flat_max
+        };
 
         // Horizontal speed.
         if p.on_ground {
-            if p.crouching {
+            if p.sliding {
+                if let Some(slope) = p.ground_slope {
+                    let down_dir = slope.downhill_dir();
+                    p.facing = down_dir;
+                    let accel = if slope.is_steep() {
+                        f.slope45_slide_accel
+                    } else {
+                        f.slope21_slide_accel
+                    };
+                    p.vx = approach(p.vx, down_dir * f.slope_slide_max, accel);
+                } else {
+                    p.vx = approach(p.vx, 0, f.slope_slide_flat_decel);
+                }
+            } else if p.crouching {
                 if forced_crawl && dir != 0 {
                     // Forced under a low ceiling with DOWN released: allow gentle escape crawl
                     // without abruptly killing faster crouch-slide momentum.
@@ -543,7 +809,10 @@ impl Game {
             } else if dir != 0 && p.vx * dir <= max {
                 let accel = if sprinting && p.vx.abs() >= f.run_max {
                     f.sprint_accel
-                } else if running {
+                } else if running
+                    || p.ground_slope
+                        .is_some_and(|s| s.is_steep() && dir == s.downhill_dir())
+                {
                     f.run_accel
                 } else {
                     f.walk_accel
@@ -551,6 +820,18 @@ impl Game {
                 p.vx = (p.vx + dir * accel).clamp(-max, max);
             } else if dir != 0 {
                 p.vx = approach(p.vx, dir * max, f.release_decel);
+            } else if let Some(slope) = p.ground_slope
+                && slope.is_steep()
+            {
+                // On 1:1 steep slopes with neutral input, brake uphill speed quickly then gently
+                // slip downhill at `slope45_neutral_slip_max`.
+                let target = slope.downhill_dir() * f.slope45_neutral_slip_max;
+                let step = if p.vx * slope.downhill_dir() < 0 {
+                    f.release_decel
+                } else {
+                    f.slope45_neutral_accel
+                };
+                p.vx = approach(p.vx, target, step);
             } else {
                 p.vx = approach(p.vx, 0, f.release_decel);
             }
@@ -570,11 +851,20 @@ impl Game {
             p.buffer = f.buffer_frames.saturating_add(1);
         }
         if p.buffer > 0 && (p.on_ground || p.coyote > 0) {
+            if p.sliding {
+                p.sliding = false;
+                if can_stand {
+                    p.y -= dh;
+                } else {
+                    p.crouching = true;
+                }
+            }
             let speed_bonus = f.jump_run_bonus * p.vx.abs().min(f.sprint_max) / f.sprint_max.max(1);
             p.vy = -(f.jump_velocity + speed_bonus);
             p.buffer = 0;
             p.coyote = 0;
             p.on_ground = false;
+            p.ground_slope = None;
         }
 
         // Gravity & terminal fall speed: holding jump gives lighter gravity and slightly lower
@@ -585,7 +875,8 @@ impl Game {
         p.vy = (p.vy + g).min(cap);
 
         let was_on_ground = p.on_ground;
-        let (w, h) = (f.player_w * SUB, f.current_player_h(p.crouching) * SUB);
+        let prev_slope = p.ground_slope;
+        let (w, h) = (f.player_w * SUB, f.current_player_h(p.is_compact()) * SUB);
         let c = move_body(
             &self.level,
             &solids,
@@ -595,14 +886,23 @@ impl Game {
             h,
             &mut p.vx,
             &mut p.vy,
+            was_on_ground,
+            prev_slope,
         );
         p.on_ground = c.ground;
+        p.ground_slope = if c.ground { c.slope } else { None };
         if p.on_ground && !was_on_ground {
-            // Immediate 0-frame crouch transition on landing, keeping feet anchored.
-            if b.has(Buttons::DOWN) {
+            // Immediate 0-frame crouch/slide transition on landing, keeping feet anchored.
+            if p.sliding {
+                // Landing while sliding continues sliding smoothly onto slope or flat ground.
+            } else if b.has(Buttons::DOWN) {
                 if !p.crouching {
                     p.y += dh;
                     p.crouching = true;
+                }
+                if p.ground_slope.is_some() && p.carrying.is_none() {
+                    p.crouching = false;
+                    p.sliding = true;
                 }
             } else if p.crouching {
                 let landing_can_stand = !box_hits_solid_any(
@@ -749,6 +1049,23 @@ impl Game {
             if gravity {
                 e.vy = (e.vy + g_accel).min(max_fall);
             }
+            let was_on_ground = e.on_ground;
+            let foot_x = e.x + w / 2;
+            let foot_col = foot_x.div_euclid(TILE);
+            let foot_row = (e.y + h - 1).div_euclid(TILE);
+            let prev_slope = if was_on_ground {
+                let mut found = None;
+                for r in (foot_row - 1)..=(foot_row + 1) {
+                    self.level.for_each_surface_at(foot_col, r, |surf| {
+                        if let FloorSurface::Slope { kind, .. } = surf {
+                            found = Some(kind);
+                        }
+                    });
+                }
+                found
+            } else {
+                None
+            };
             let c = move_body(
                 &self.level,
                 &solids,
@@ -758,6 +1075,8 @@ impl Game {
                 h,
                 &mut e.vx,
                 &mut e.vy,
+                was_on_ground,
+                prev_slope,
             );
             e.on_ground = c.ground;
             e.hit_wall_left = c.left;
@@ -1040,6 +1359,12 @@ impl Game {
             if !touched {
                 continue;
             }
+            // Butt-sliding down a slope (or carrying slide momentum onto flat ground) defeats
+            // harmful enemies on contact without hurting the player.
+            if self.state.player.sliding && harmful && !solid {
+                self.state.entities[i].vars.insert(REMOVED.into(), 1);
+                continue;
+            }
             // A stomp: falling, and the player's feet were above the enemy's upper half.
             if stompable && self.state.player.vy > 0 && prev_bottom <= ebox.1 + ebox.3 / 2 {
                 let no_bounce = if scripts.has_handler(&script_id, &Hook::Stomp) {
@@ -1116,7 +1441,7 @@ impl Game {
             self.state.status = Status::Dead;
             return;
         }
-        let (w, h) = (f.player_w * SUB, f.current_player_h(p.crouching) * SUB);
+        let (w, h) = (f.player_w * SUB, f.current_player_h(p.is_compact()) * SUB);
         let cols = p.x.div_euclid(TILE)..=(p.x + w - 1).div_euclid(TILE);
         let rows = p.y.div_euclid(TILE)..=(p.y + h - 1).div_euclid(TILE);
         for c in cols {
@@ -1170,8 +1495,8 @@ impl Game {
 
         // Vertical follow: stay calm during normal jumps; follow grounded elevation changes or
         // large vertical excursions outside the vertical comfort band.
-        // Anchor to feet so crouching never jiggles the vertical camera.
-        let feet_y = p.y + f.current_player_h(p.crouching) * SUB;
+        // Anchor to feet so crouching or slope-sliding never jiggles the vertical camera.
+        let feet_y = p.y + f.current_player_h(p.is_compact()) * SUB;
         let py = feet_y - f.player_h * SUB / 2;
         let desired_y = (py - SCREEN_H * SUB / 2).clamp(0, max_y);
         let screen_y = py - self.state.cam_y;
