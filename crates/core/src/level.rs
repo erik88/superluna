@@ -33,6 +33,9 @@ pub struct EntityDef {
     pub stompable: bool,
     #[serde(default = "yes")]
     pub harmful: bool,
+    /// When true, acts as a solid block that the player can stand on and enemies turn around at.
+    #[serde(default)]
+    pub solid: bool,
 }
 
 fn yes() -> bool {

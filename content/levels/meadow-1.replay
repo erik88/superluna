@@ -1,22 +1,21 @@
 # replay v1
 level meadow-1
 seed 0
-inputs 30*RX 18*RJX 6*RX 18*RJX 6*RX 6*RJX 6*RX 36*RJX 6*RX 36*RJX 6*RX 72*RJX
-inputs 12*RX 54*RJX 12*RX 36*RJX 6*RX 42*RJX 6*RX 90*RJX 24*RX 12*RJX 6*RX 6*RJX
-inputs 6*RX 48*RJX 12*RX 6*RJX 6*RX 42*RJX 6*RX 6*RJX 6*RX 24*RJX 6*RX 12*RJX
-inputs 6*RX 36*RJX 24*RX 18*RJX 6*RX
-check 60 1653b7c447b64c4c
-check 120 13c99b7646f98aa4
-check 180 7850f8300d455d00
-check 240 726e1f1363a78162
-check 300 7dbc0ca04077afe8
-check 360 1ad32f5febb1a8e1
-check 420 a31f5a3c1756ecd2
-check 480 02bf2f3e76c994fe
-check 540 e152cfdf08f79d57
-check 600 aafa10a7091c816c
-check 660 db6fe001b60bb5c7
-check 720 cbbbd5202c7c5047
-check 780 3a4f25a86520324f
-check 822 2543f9337f2f411f
-end won 822
+inputs 24*RX 12*RJX 12*RX 6*RJX 12*RX 30*RJX 6*RX 12*RJX 6*RX 48*RJX 12*RX 60*RJX
+inputs 18*RX 66*RJX 12*RX 18*RJX 12*RX 42*RJX 6*RX 90*RJX 24*RX 6*RJX 12*RX 6*RJX
+inputs 6*RX 18*RJX 6*RX 6*RJX 6*RX 12*RJX 6*RX 12*RJX 12*RX 18*RJX 18*RX 36*RJX
+inputs 6*RX 6*RJX 6*RX 18*RJX 18*RX
+check 60 f7c13f5da1172605
+check 120 5c40def09aba328d
+check 180 46a2ac954d73f8af
+check 240 7acfac9f261dd5e6
+check 300 ff026c09b69bd619
+check 360 a0b37469b8592845
+check 420 b2507887c8a01939
+check 480 6c27eb0b0bfd9800
+check 540 3a9efba272d3abb8
+check 600 ed866e1bdb525da8
+check 660 64b34cb3a0241d0f
+check 720 a3a10828cd47dab2
+check 762 f2a322790805a880
+end won 762

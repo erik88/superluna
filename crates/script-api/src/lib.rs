@@ -67,6 +67,8 @@ pub struct EntityView {
     pub hit_wall_left: bool,
     pub hit_wall_right: bool,
     pub harmful: bool,
+    #[serde(default)]
+    pub solid: bool,
     pub vars: BTreeMap<String, i64>,
 }
 
@@ -123,6 +125,8 @@ pub enum Command {
     HurtPlayer,
     /// Have the player pick up and carry this entity (ignored if already carrying one).
     Carry,
+    /// Suppress the automatic player bounce during [`Hook::Stomp`] (ignored in other hooks).
+    NoBounce,
 }
 
 /// A scripting language implementation.

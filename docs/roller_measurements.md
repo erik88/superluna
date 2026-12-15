@@ -22,8 +22,10 @@ Implementation lives in `content/scripts/roller.rhai` (speeds, slide friction, t
   put-down or upward toss.
 - **Stomp bounce on walking / curled / rolling roller** — stomping a rolling roller matches a
   walking enemy stomp (`stomp_bounce` / `stomp_bounce_held`: `(9, 17)` px released, `(76, 92)` px
-  full held). Superluna keeps the same stomp bounce on curled rollers too for consistent air
-  control.
+  full held). Jumping onto a still-standing curled roller kicks it (or picks it up if holding Run)
+  without bouncing the player.
+- **Carrying into an enemy** — colliding with a harmful enemy while carrying a roller destroys both
+  the enemy and the carried roller while leaving the player unharmed.
 
 ## 2. Horizontal Kick & Rolling Speed
 

@@ -25,7 +25,7 @@ mod embedded {
     pub const FEEL: &str = include_str!("../../../content/feel.ron");
     pub const ENTITIES: &str = include_str!("../../../content/entities.ron");
     pub const LEVEL: &str = include_str!("../../../content/levels/meadow-1.ron");
-    pub const SCRIPTS: [(&str, &str); 3] = [
+    pub const SCRIPTS: [(&str, &str); 4] = [
         (
             "walker",
             include_str!("../../../content/scripts/walker.rhai"),
@@ -38,6 +38,7 @@ mod embedded {
             "roller",
             include_str!("../../../content/scripts/roller.rhai"),
         ),
+        ("stone", include_str!("../../../content/scripts/stone.rhai")),
     ];
     pub const MUSIC: [(&str, &[u8]); 1] = [(
         "02-whimsical-hillside.mp3",
@@ -53,6 +54,7 @@ mod embedded {
     pub const SPRITE_WALKER: &[u8] = include_bytes!("../../../content/sprites/walker.png");
     pub const SPRITE_HOPPER: &[u8] = include_bytes!("../../../content/sprites/hopper.png");
     pub const SPRITE_ROLLER: &[u8] = include_bytes!("../../../content/sprites/roller.png");
+    pub const SPRITE_STONE: &[u8] = include_bytes!("../../../content/sprites/stone.png");
 }
 
 struct Art {
@@ -64,6 +66,7 @@ struct Art {
     walker: Texture2D,
     hopper: Texture2D,
     roller: Texture2D,
+    stone: Texture2D,
 }
 
 fn texture_from_png(bytes: &[u8]) -> Texture2D {
@@ -100,6 +103,7 @@ impl Art {
             walker: load_texture_asset("sprites/walker.png", embedded::SPRITE_WALKER),
             hopper: load_texture_asset("sprites/hopper.png", embedded::SPRITE_HOPPER),
             roller: load_texture_asset("sprites/roller.png", embedded::SPRITE_ROLLER),
+            stone: load_texture_asset("sprites/stone.png", embedded::SPRITE_STONE),
         }
     }
 }
@@ -108,6 +112,7 @@ const MUSIC_VOLUME: f32 = 0.6;
 const DEFEAT_SFX_VOLUME: f32 = 0.42;
 const RELEASE_SFX_VOLUME: f32 = 0.32;
 const PLAYER_DEATH_SFX_VOLUME: f32 = 0.48;
+const GOAL_BELL_SFX_VOLUME: f32 = 0.56;
 
 /// Ascending major-pentatonic frequencies (Hz) for consecutive rolling-shell combo kills.
 const KNOCK_COMBO_FREQS: [f32; 8] = [
@@ -387,6 +392,70 @@ fn synthesize_pit_fall_sfx_wav() -> Vec<u8> {
     pcm_to_wav(SAMPLE_RATE, &pcm)
 }
 
+/// Synthesize a bright 16-bit golden meadow bell strike followed by a short celebratory chime fanfare.
+fn synthesize_goal_bell_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 1.60;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+
+    // Cheerful ascending D-major bell chime fanfare (start, duration, freq Hz, gain).
+    const CHIMES: [(f32, f32, f32, f32); 9] = [
+        (0.00, 0.72, 587.33, 0.48),  // D5 bell strike
+        (0.14, 0.36, 739.99, 0.32),  // F#5
+        (0.27, 0.36, 880.00, 0.34),  // A5
+        (0.40, 0.42, 1174.66, 0.38), // D6
+        (0.55, 0.30, 987.77, 0.30),  // B5
+        (0.67, 0.30, 1108.73, 0.32), // C#6
+        (0.80, 0.80, 1174.66, 0.42), // D6 final bell chord root
+        (0.80, 0.78, 880.00, 0.24),  // A5 chord fifth
+        (0.80, 0.75, 739.99, 0.20),  // F#5 chord third
+    ];
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let mut mix = 0.0f32;
+
+        // Initial metallic golden bell ring with inharmonic chime overtones + crisp clapper tap.
+        if t < 0.95 {
+            let attack = (t / 0.0025).min(1.0);
+            let p1 = std::f32::consts::TAU * 587.33 * t;
+            let p2 = std::f32::consts::TAU * 1174.66 * t;
+            let p3 = std::f32::consts::TAU * 1409.6 * t; // classic bell minor-third/shimmer partial
+            let p4 = std::f32::consts::TAU * 1762.0 * t;
+            let bell = p1.sin() * (-t * 4.2).exp() * 0.44
+                + p2.sin() * (-t * 6.5).exp() * 0.28
+                + p3.sin() * (-t * 9.5).exp() * 0.16
+                + p4.sin() * (-t * 14.0).exp() * 0.10;
+            let clapper = if t < 0.014 {
+                (std::f32::consts::TAU * 2640.0 * t).sin() * (1.0 - t / 0.014).powf(2.0) * 0.28
+            } else {
+                0.0
+            };
+            mix += attack * (bell * 0.56 + clapper);
+        }
+
+        for &(start, dur, freq, gain) in &CHIMES {
+            if t >= start && t < start + dur {
+                let lt = t - start;
+                let attack = (lt / 0.004).min(1.0);
+                let decay = (-lt * (4.8 / dur.max(0.25))).exp();
+                let fade_out = ((dur - lt) / 0.03).clamp(0.0, 1.0);
+                let p = std::f32::consts::TAU * freq * lt;
+                let tone = p.sin() * 0.70
+                    + (p * 2.0).sin() * 0.20 * (-lt * 6.0).exp()
+                    + (p * 3.0).sin() * 0.10 * (-lt * 11.0).exp();
+                mix += tone * attack * decay * fade_out * gain;
+            }
+        }
+
+        let sample = mix.clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
 #[derive(Clone, Copy)]
 struct SprintGhost {
     x: f32,
@@ -610,7 +679,9 @@ struct EntitySnap {
     frame: f32,
     flip_x: bool,
     roller_state: Option<i64>,
+    stone_state: Option<i64>,
     is_moving_shell: bool,
+    is_carried_roller: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -667,12 +738,22 @@ struct DefeatParticle {
     max_life: u8,
 }
 
-fn is_moving_shell_entity(e: &Entity) -> bool {
-    if e.kind != "roller" {
-        return false;
+fn is_moving_knock_entity(e: &Entity) -> bool {
+    match e.kind.as_str() {
+        "roller" => {
+            let state = e.vars.get("state").copied().unwrap_or(0);
+            state == 2 || (state == 1 && (e.vx != 0 || e.vy != 0 || !e.on_ground))
+        }
+        "stone" => {
+            let state = e.vars.get("state").copied().unwrap_or(0);
+            state == 1 || (state != 2 && !e.on_ground)
+        }
+        _ => false,
     }
-    let state = e.vars.get("state").copied().unwrap_or(0);
-    state == 2 || (state == 1 && (e.vx != 0 || e.vy != 0 || !e.on_ground))
+}
+
+fn is_carried_roller_entity(e: &Entity) -> bool {
+    e.kind == "roller" && e.vars.get("state").copied().unwrap_or(0) == 3
 }
 
 fn snapshot_entity(game: &Game, e: &Entity) -> EntitySnap {
@@ -748,7 +829,9 @@ fn snapshot_entity(game: &Game, e: &Entity) -> EntitySnap {
         frame,
         flip_x,
         roller_state: (e.kind == "roller").then(|| e.vars.get("state").copied().unwrap_or(0)),
-        is_moving_shell: is_moving_shell_entity(e),
+        stone_state: (e.kind == "stone").then(|| e.vars.get("state").copied().unwrap_or(0)),
+        is_moving_shell: is_moving_knock_entity(e),
+        is_carried_roller: is_carried_roller_entity(e),
     }
 }
 
@@ -997,7 +1080,10 @@ impl DefeatFx {
                     }
                 }
             }
-            for cand in prev.iter().filter(|c| c.id != old.id && c.is_moving_shell) {
+            for cand in prev
+                .iter()
+                .filter(|c| c.id != old.id && (c.is_moving_shell || c.is_carried_roller))
+            {
                 if curr.iter().any(|live| live.id == cand.id) {
                     continue;
                 }
@@ -1010,9 +1096,26 @@ impl DefeatFx {
                     }
                 }
             }
+            // If this removed entity was itself a carried roller destroyed on impact with a
+            // removed enemy, tumble it away from that enemy as well.
+            if killer.is_none() && old.is_carried_roller {
+                for cand in prev.iter().filter(|c| c.id != old.id) {
+                    if curr.iter().any(|live| live.id == cand.id) {
+                        continue;
+                    }
+                    let dx = cand.cx - old.cx;
+                    let dy = cand.cy - old.cy;
+                    if dx.abs() <= 26.0 && dy.abs() <= 28.0 {
+                        let dist2 = dx * dx + dy * dy;
+                        if killer.is_none_or(|k| dist2 < k.4) {
+                            killer = Some((cand.id, cand.cx, cand.cy, cand.vx, dist2));
+                        }
+                    }
+                }
+            }
 
             if let Some((killer_id, kx, ky, kvx, _)) = killer {
-                let knock_dir = if old.is_moving_shell {
+                let knock_dir = if old.is_moving_shell || old.is_carried_roller {
                     if old.cx < kx { -1.0 } else { 1.0 }
                 } else if kvx.abs() > 0.1 {
                     kvx.signum()
@@ -1085,6 +1188,13 @@ impl DefeatFx {
                     sfx = Some(DefeatSfx::Release);
                 }
                 _ => {}
+            }
+            if matches!(
+                (old.stone_state, cur.stone_state),
+                (Some(2), Some(0) | Some(1))
+            ) && sfx.is_none()
+            {
+                sfx = Some(DefeatSfx::Release);
             }
         }
 
@@ -1440,6 +1550,345 @@ impl PlayerDeathFx {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ChimeRing {
+    x: f32,
+    y: f32,
+    radius: f32,
+    life: u8,
+    max_life: u8,
+}
+
+/// Frontend-only celebratory bell & victory outro when the player completes a level.
+struct LevelClearFx {
+    prev_status: Status,
+    active: bool,
+    ticks: u16,
+    bell_x: f32,
+    bell_y: f32,
+    fox_x: f32,
+    fox_feet_y: f32,
+    fox_vy: f32,
+    fox_ground_y: f32,
+    fox_facing_left: bool,
+    hopped: bool,
+    trot_start_x: f32,
+    rings: Vec<ChimeRing>,
+    flashes: Vec<ImpactFlash>,
+    particles: Vec<DefeatParticle>,
+}
+
+impl LevelClearFx {
+    fn new(game: &Game) -> Self {
+        Self {
+            prev_status: game.state.status,
+            active: false,
+            ticks: 0,
+            bell_x: 0.0,
+            bell_y: 0.0,
+            fox_x: 0.0,
+            fox_feet_y: 0.0,
+            fox_vy: 0.0,
+            fox_ground_y: 0.0,
+            fox_facing_left: false,
+            hopped: false,
+            trot_start_x: 0.0,
+            rings: Vec::new(),
+            flashes: Vec::new(),
+            particles: Vec::new(),
+        }
+    }
+
+    fn reset(&mut self, game: &Game) {
+        self.prev_status = game.state.status;
+        self.active = false;
+        self.ticks = 0;
+        self.hopped = false;
+        self.rings.clear();
+        self.flashes.clear();
+        self.particles.clear();
+    }
+
+    fn hides_player(&self) -> bool {
+        self.active
+    }
+
+    fn banner_alpha(&self) -> f32 {
+        if !self.active || self.ticks < 45 {
+            0.0
+        } else {
+            ((self.ticks - 45) as f32 / 22.0).clamp(0.0, 1.0)
+        }
+    }
+
+    fn bell_sway_x(&self) -> f32 {
+        if !self.active || self.ticks > 75 {
+            0.0
+        } else {
+            let decay = 1.0 - self.ticks as f32 / 75.0;
+            ((self.ticks as f32 * 0.55).sin() * 2.2 * decay).round()
+        }
+    }
+
+    fn find_bell_pos(game: &Game) -> (f32, f32) {
+        let lvl = &game.level;
+        for r in 0..lvl.height {
+            for c in 0..lvl.width {
+                if lvl.tile(c, r) == Tile::Goal {
+                    // Bell hangs on the arm one tile left of the top goal post tile.
+                    return ((c * TILE_PX - 11) as f32, (r * TILE_PX + 10) as f32);
+                }
+            }
+        }
+        let p = &game.state.player;
+        (p.x as f32 / SUB as f32, p.y as f32 / SUB as f32)
+    }
+
+    fn find_ground_y(game: &Game, px: f32, feet_y: f32) -> f32 {
+        let lvl = &game.level;
+        let col = ((px + game.feel.player_w as f32 * 0.5) as i32).div_euclid(TILE_PX);
+        let start_row = (feet_y.floor() as i32).div_euclid(TILE_PX).max(0);
+        for r in start_row..lvl.height {
+            if matches!(lvl.tile(col, r), Tile::Solid | Tile::Platform) {
+                return (r * TILE_PX) as f32;
+            }
+        }
+        feet_y
+    }
+
+    fn spawn_bell_burst(&mut self) {
+        self.rings.push(ChimeRing {
+            x: self.bell_x,
+            y: self.bell_y,
+            radius: 4.0,
+            life: 28,
+            max_life: 28,
+        });
+        self.flashes.push(ImpactFlash {
+            x: self.bell_x,
+            y: self.bell_y,
+            radius: 12.0,
+            life: 12,
+            max_life: 12,
+            gold: true,
+        });
+        const DIRS: [(f32, f32); 10] = [
+            (-1.8, -1.6),
+            (1.8, -1.6),
+            (-2.2, -0.3),
+            (2.2, -0.3),
+            (-1.3, -2.2),
+            (1.3, -2.2),
+            (-1.2, 1.0),
+            (1.2, 1.0),
+            (0.0, -2.4),
+            (0.0, 1.3),
+        ];
+        for (i, &(vx, vy)) in DIRS.iter().enumerate() {
+            let color = match i % 3 {
+                0 => Color::new(1.0, 0.90, 0.42, 1.0),
+                1 => Color::new(1.0, 0.99, 0.90, 1.0),
+                _ => Color::new(0.84, 0.94, 1.0, 1.0),
+            };
+            self.particles.push(DefeatParticle {
+                x: self.bell_x,
+                y: self.bell_y,
+                vx,
+                vy,
+                gravity: 0.055,
+                w: if i % 2 == 0 { 2.0 } else { 3.0 },
+                h: 2.0,
+                color,
+                life: 24 + (i as u8 % 10),
+                max_life: 34,
+            });
+        }
+    }
+
+    /// Advance one 60 Hz tick. Returns `true` on the frame the level-clear outro begins.
+    fn step(&mut self, game: &Game) -> bool {
+        let mut triggered = false;
+        if self.prev_status == Status::Playing && game.state.status == Status::Won {
+            let p = &game.state.player;
+            let (bx, by) = Self::find_bell_pos(game);
+            let px = p.x as f32 / SUB as f32;
+            let feet_y = (p.y + game.player_h_sub()) as f32 / SUB as f32;
+            self.active = true;
+            self.ticks = 0;
+            self.bell_x = bx;
+            self.bell_y = by;
+            self.fox_x = px;
+            self.fox_feet_y = feet_y;
+            self.fox_vy = 0.0;
+            self.fox_ground_y = Self::find_ground_y(game, px, feet_y);
+            self.fox_facing_left = false;
+            self.hopped = false;
+            self.trot_start_x = px;
+            self.rings.clear();
+            self.flashes.clear();
+            self.particles.clear();
+            self.spawn_bell_burst();
+            triggered = true;
+        }
+        self.prev_status = game.state.status;
+
+        if !self.active {
+            return false;
+        }
+
+        self.ticks = self.ticks.saturating_add(1);
+
+        // Secondary resonant bell chime ring & gentle celebration sparkles.
+        if self.ticks == 14 {
+            self.rings.push(ChimeRing {
+                x: self.bell_x,
+                y: self.bell_y,
+                radius: 4.0,
+                life: 26,
+                max_life: 26,
+            });
+        }
+        if self.ticks <= 95 && self.ticks.is_multiple_of(8) {
+            let side = if (self.ticks / 8).is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            self.particles.push(DefeatParticle {
+                x: self.bell_x + side * 4.0,
+                y: self.bell_y + 2.0,
+                vx: side * 0.55,
+                vy: -0.75,
+                gravity: 0.03,
+                w: 2.0,
+                h: 2.0,
+                color: Color::new(1.0, 0.93, 0.52, 1.0),
+                life: 24,
+                max_life: 24,
+            });
+        }
+
+        // Animate fox: descend to ground if airborne, do a happy victory hop, then trot past the
+        // goal post and strike a celebratory pose.
+        if self.fox_feet_y < self.fox_ground_y || self.fox_vy < 0.0 {
+            self.fox_vy = (self.fox_vy + 0.22).min(4.2);
+            self.fox_feet_y += self.fox_vy;
+            if self.fox_feet_y >= self.fox_ground_y {
+                self.fox_feet_y = self.fox_ground_y;
+                self.fox_vy = 0.0;
+            }
+        } else if !self.hopped && self.ticks >= 8 {
+            self.fox_vy = -2.35;
+            self.hopped = true;
+        } else if self.hopped && self.ticks >= 32 && self.fox_x < self.trot_start_x + 36.0 {
+            let max_x = (game.level.width_px() - game.feel.player_w - 4) as f32;
+            let next_x = (self.fox_x + 1.15).min(max_x);
+            self.fox_x = next_x;
+            self.fox_ground_y = Self::find_ground_y(game, self.fox_x, self.fox_feet_y);
+            if self.ticks.is_multiple_of(7) {
+                self.particles.push(DefeatParticle {
+                    x: self.fox_x + 2.0,
+                    y: self.fox_feet_y - 3.0,
+                    vx: -0.35,
+                    vy: -0.35,
+                    gravity: 0.02,
+                    w: 2.0,
+                    h: 2.0,
+                    color: Color::new(1.0, 0.92, 0.55, 0.95),
+                    life: 16,
+                    max_life: 16,
+                });
+            }
+        }
+
+        for ring in &mut self.rings {
+            ring.radius += 1.05;
+            ring.life = ring.life.saturating_sub(1);
+        }
+        self.rings.retain(|r| r.life > 0);
+
+        for fl in &mut self.flashes {
+            fl.life = fl.life.saturating_sub(1);
+        }
+        self.flashes.retain(|fl| fl.life > 0);
+
+        for pt in &mut self.particles {
+            pt.x += pt.vx;
+            pt.y += pt.vy;
+            pt.vx *= 0.96;
+            pt.vy += pt.gravity;
+            pt.life = pt.life.saturating_sub(1);
+        }
+        self.particles.retain(|pt| pt.life > 0);
+
+        triggered
+    }
+
+    fn draw(&self, art: &Art, cx: i32, cy: i32) {
+        if !self.active {
+            return;
+        }
+
+        // Expanding golden chime rings around the ringing bell.
+        for ring in &self.rings {
+            let t = ring.life as f32 / ring.max_life as f32;
+            let c = Color::new(1.0, 0.93, 0.52, t * 0.85);
+            draw_circle_lines(ring.x - cx as f32, ring.y - cy as f32, ring.radius, 1.0, c);
+        }
+
+        // Celebratory fox animation (victory hop -> happy trot -> smiling paw-raise pose).
+        let trotting = self.hopped
+            && self.fox_vy == 0.0
+            && self.fox_feet_y >= self.fox_ground_y
+            && self.ticks >= 32
+            && self.fox_x < self.trot_start_x + 35.5;
+        let fox_frame: usize = if trotting {
+            const TROT: [usize; 4] = [2, 3, 4, 3];
+            TROT[((self.ticks / 6) as usize) % TROT.len()]
+        } else {
+            8
+        };
+        draw_texture_ex(
+            &art.fox,
+            self.fox_x.floor() - cx as f32 - 6.0,
+            self.fox_feet_y.floor() - cy as f32 - 27.0,
+            WHITE,
+            DrawTextureParams {
+                source: Some(Rect::new((fox_frame as f32) * 24.0, 0.0, 24.0, 28.0)),
+                flip_x: self.fox_facing_left,
+                ..Default::default()
+            },
+        );
+
+        for fl in &self.flashes {
+            let progress = 1.0 - fl.life as f32 / fl.max_life as f32;
+            let r = (fl.radius * (0.45 + progress * 0.9)).round();
+            let sx = fl.x.floor() - cx as f32;
+            let sy = fl.y.floor() - cy as f32;
+            let alpha = (fl.life as f32 / fl.max_life as f32).min(1.0);
+            let outer = Color::new(1.0, 0.90, 0.44, alpha);
+            let core = Color::new(1.0, 1.0, 0.95, alpha);
+            draw_rectangle(sx - r, sy - 1.0, r * 2.0 + 1.0, 3.0, outer);
+            draw_rectangle(sx - 1.0, sy - r, 3.0, r * 2.0 + 1.0, outer);
+            let inner = (r * 0.5).max(1.0).floor();
+            draw_rectangle(sx - inner, sy, inner * 2.0 + 1.0, 1.0, core);
+            draw_rectangle(sx, sy - inner, 1.0, inner * 2.0 + 1.0, core);
+        }
+
+        for pt in &self.particles {
+            let t = pt.life as f32 / pt.max_life as f32;
+            let c = Color::new(pt.color.r, pt.color.g, pt.color.b, pt.color.a * t);
+            draw_rectangle(
+                pt.x.floor() - cx as f32,
+                pt.y.floor() - cy as f32,
+                pt.w,
+                pt.h,
+                c,
+            );
+        }
+    }
+}
+
 fn is_top_sprint(game: &Game) -> bool {
     let s = &game.state;
     let p = &s.player;
@@ -1451,6 +1900,7 @@ fn is_top_sprint(game: &Game) -> bool {
 fn player_fox_frame(game: &Game) -> usize {
     let s = &game.state;
     let p = &s.player;
+    let carrying = p.carrying.is_some();
     let skidding = p.on_ground
         && p.vx.abs() > 128
         && ((p.vx > 0 && s.prev_buttons.has(Buttons::LEFT))
@@ -1462,9 +1912,15 @@ fn player_fox_frame(game: &Game) -> usize {
             if p.crouching {
                 9
             } else if !p.on_ground {
-                if p.vy < 0 { 5 } else { 6 }
+                if carrying {
+                    if p.vy < 0 { 14 } else { 15 }
+                } else if p.vy < 0 {
+                    5
+                } else {
+                    6
+                }
             } else if skidding {
-                7
+                if carrying { 16 } else { 7 }
             } else if p.vx.abs() > 16 {
                 let step = if is_top_sprint(game) {
                     3
@@ -1473,8 +1929,15 @@ fn player_fox_frame(game: &Game) -> usize {
                 } else {
                     7
                 };
-                const RUN_CYCLE: [usize; 4] = [2, 3, 4, 3];
-                RUN_CYCLE[((s.frame / step) as usize) % RUN_CYCLE.len()]
+                if carrying {
+                    const CARRY_RUN_CYCLE: [usize; 4] = [11, 12, 13, 12];
+                    CARRY_RUN_CYCLE[((s.frame / step) as usize) % CARRY_RUN_CYCLE.len()]
+                } else {
+                    const RUN_CYCLE: [usize; 4] = [2, 3, 4, 3];
+                    RUN_CYCLE[((s.frame / step) as usize) % RUN_CYCLE.len()]
+                }
+            } else if carrying {
+                10
             } else {
                 ((s.frame / 30) % 2) as usize
             }
@@ -1607,6 +2070,13 @@ impl MusicPlayer {
         self.track = Some(name.to_string());
         self.sound = Some(sound);
         Ok(())
+    }
+
+    fn stop(&mut self) {
+        if let Some(s) = self.sound.take() {
+            stop_sound(&s);
+        }
+        self.track = None;
     }
 
     fn toggle_mute(&mut self) -> bool {
@@ -1999,10 +2469,32 @@ fn draw_entity(game: &Game, art: &Art, defeat_fx: &DefeatFx, e: &Entity, cx: i32
                 },
             );
         }
+        "stone" => {
+            draw_texture(&art.stone, x, y, WHITE);
+        }
         _ => {
             let def = &game.level.defs[&e.kind];
             draw_rectangle(x, y, def.w as f32, def.h as f32, MAGENTA);
         }
+    }
+}
+
+/// Draw a tiny foreground fox paw gripping the near side of a carried item so the hold reads clearly.
+fn draw_carry_grip_paw(x: f32, feet_y: f32, facing_left: bool) {
+    let outline = Color::new(0.15, 0.22, 0.38, 1.0); // #263761
+    let fur = Color::new(0.64, 0.80, 0.96, 1.0); // #a3cbf5
+    let paw = Color::new(1.0, 0.99, 0.96, 1.0); // #fffcf5
+    let py = feet_y - 12.0;
+    if facing_left {
+        let px = x - 4.0;
+        draw_rectangle(px - 1.0, py, 5.0, 4.0, outline);
+        draw_rectangle(px, py + 1.0, 2.0, 2.0, paw);
+        draw_rectangle(px + 2.0, py + 1.0, 2.0, 2.0, fur);
+    } else {
+        let px = x + 12.0;
+        draw_rectangle(px, py, 5.0, 4.0, outline);
+        draw_rectangle(px, py + 1.0, 2.0, 2.0, fur);
+        draw_rectangle(px + 2.0, py + 1.0, 2.0, 2.0, paw);
     }
 }
 
@@ -2012,6 +2504,7 @@ fn draw_world(
     sprint_fx: &SprintFx,
     defeat_fx: &DefeatFx,
     player_death_fx: &PlayerDeathFx,
+    level_clear_fx: &LevelClearFx,
 ) {
     let s = &game.state;
     let (cx, cy) = (s.cam_x.div_euclid(SUB), s.cam_y.div_euclid(SUB));
@@ -2085,10 +2578,17 @@ fn draw_world(
                     let top_of_goal = game.level.tile(c, r - 1) != Tile::Goal;
                     let bottom_of_goal = game.level.tile(c, r + 1) != Tile::Goal;
                     if top_of_goal {
+                        let bell_sway = level_clear_fx.bell_sway_x();
                         draw_tile(art, 3, 3, x, y);
-                        draw_tile(art, 2, 3, x - TILE_PX as f32, y);
+                        draw_tile(art, 2, 3, x - TILE_PX as f32 + bell_sway, y);
                         let moon_tx = if moon_sway == 0 { 4 } else { 6 };
-                        draw_tile(art, moon_tx, 3, x - TILE_PX as f32, y + TILE_PX as f32);
+                        draw_tile(
+                            art,
+                            moon_tx,
+                            3,
+                            x - TILE_PX as f32 + bell_sway,
+                            y + TILE_PX as f32,
+                        );
                         if sparkle_on {
                             draw_tile(art, 5, 3, x - TILE_PX as f32 - 8.0, y + 8.0);
                         }
@@ -2114,7 +2614,7 @@ fn draw_world(
 
     // Storybook fox protagonist (24x28 sprite anchored to the player's feet).
     let p = &s.player;
-    if !player_death_fx.hides_player() {
+    if !player_death_fx.hides_player() && !level_clear_fx.hides_player() {
         let x = (p.x.div_euclid(SUB) - cx) as f32;
         let feet_y = ((p.y + game.player_h_sub()).div_euclid(SUB) - cy) as f32;
         let fox_frame = player_fox_frame(game);
@@ -2139,11 +2639,15 @@ fn draw_world(
             && let Some(e) = s.entities.iter().find(|e| e.id == id)
         {
             draw_entity(game, art, defeat_fx, e, cx, cy);
+            if !p.crouching && p.carry_turn == 0 {
+                draw_carry_grip_paw(x, feet_y, p.facing < 0);
+            }
         }
     }
 
     defeat_fx.draw(art, cx, cy);
     player_death_fx.draw(art, cx, cy);
+    level_clear_fx.draw(art, cx, cy);
 }
 
 fn window_conf() -> Conf {
@@ -2168,6 +2672,7 @@ async fn main() {
     let mut defeat_fx = DefeatFx::new();
     defeat_fx.sync(&game);
     let mut player_death_fx = PlayerDeathFx::new(&game);
+    let mut level_clear_fx = LevelClearFx::new(&game);
     let release_sfx = load_sound_from_bytes(&synthesize_release_sfx_wav())
         .await
         .ok();
@@ -2181,6 +2686,9 @@ async fn main() {
         .await
         .ok();
     let pit_fall_sfx = load_sound_from_bytes(&synthesize_pit_fall_sfx_wav())
+        .await
+        .ok();
+    let goal_bell_sfx = load_sound_from_bytes(&synthesize_goal_bell_sfx_wav())
         .await
         .ok();
     let mut knock_sfx = Vec::with_capacity(KNOCK_COMBO_FREQS.len());
@@ -2224,7 +2732,9 @@ async fn main() {
             sprint_fx.reset();
             defeat_fx.reset(&game);
             player_death_fx.reset(&game);
+            level_clear_fx.reset(&game);
             recording.clear();
+            let _ = music.set_track(loaded.level.music.as_deref(), false).await;
         }
         if is_key_pressed(KeyCode::M) {
             message = if music.toggle_mute() {
@@ -2243,6 +2753,7 @@ async fn main() {
                     sprint_fx.reset();
                     defeat_fx.reset(&game);
                     player_death_fx.reset(&game);
+                    level_clear_fx.reset(&game);
                     recording.clear();
                     message = match music.set_track(loaded.level.music.as_deref(), true).await {
                         Ok(()) => "content reloaded".into(),
@@ -2307,29 +2818,77 @@ async fn main() {
                     );
                 }
             }
+            if level_clear_fx.step(&game) {
+                music.stop();
+                if !music.muted
+                    && let Some(sfx) = goal_bell_sfx.as_ref()
+                {
+                    play_sound(
+                        sfx,
+                        PlaySoundParams {
+                            looped: false,
+                            volume: GOAL_BELL_SFX_VOLUME,
+                        },
+                    );
+                }
+            }
             acc -= dt;
         }
 
         set_camera(&cam);
-        draw_world(&game, &art, &sprint_fx, &defeat_fx, &player_death_fx);
+        draw_world(
+            &game,
+            &art,
+            &sprint_fx,
+            &defeat_fx,
+            &player_death_fx,
+            &level_clear_fx,
+        );
         let secs = game.state.frame as f32 / superluna_core::FPS as f32;
         draw_hud_text(&format!("{secs:5.1}s"), 4.0, 12.0, 16.0);
         let has_pad = gamepad.has_connected();
-        let banner = match game.state.status {
-            Status::Won => Some(if has_pad {
-                "CLEAR!  Start / R to play again"
-            } else {
-                "CLEAR!  R to play again"
-            }),
-            Status::Dead => Some(if has_pad {
-                "Ouch.  Start / R to retry"
-            } else {
-                "Ouch.  R to retry"
-            }),
-            Status::Playing => None,
-        };
-        if let Some(b) = banner {
-            draw_hud_text(b, 40.0, 100.0, 20.0);
+        match game.state.status {
+            Status::Won => {
+                let alpha = level_clear_fx.banner_alpha();
+                if alpha > 0.01 {
+                    draw_rectangle(
+                        18.0,
+                        72.0,
+                        SCREEN_W as f32 - 36.0,
+                        46.0,
+                        Color::new(0.11, 0.16, 0.22, 0.72 * alpha),
+                    );
+                    draw_rectangle_lines(
+                        18.0,
+                        72.0,
+                        SCREEN_W as f32 - 36.0,
+                        46.0,
+                        1.0,
+                        Color::new(1.0, 0.90, 0.48, 0.85 * alpha),
+                    );
+                    let title = format!("STAGE CLEAR!  {secs:.1}s");
+                    let prompt = if has_pad {
+                        "Press Start or R to play again"
+                    } else {
+                        "Press R to play again"
+                    };
+                    let light = Color::new(HUD_LIGHT.r, HUD_LIGHT.g, HUD_LIGHT.b, alpha);
+                    let shadow = Color::new(HUD_SHADOW.r, HUD_SHADOW.g, HUD_SHADOW.b, alpha);
+                    draw_text(&title, 33.0, 93.0, 18.0, shadow);
+                    draw_text(&title, 32.0, 92.0, 18.0, light);
+                    draw_text(prompt, 33.0, 109.0, 13.0, shadow);
+                    draw_text(prompt, 32.0, 108.0, 13.0, light);
+                }
+            }
+            Status::Dead => {
+                let b = if has_pad {
+                    "Ouch.  Start / R to retry"
+                } else {
+                    "Ouch.  R to retry"
+                };
+                draw_hud_text(b, 40.0, 100.0, 20.0);
+            }
+            Status::Playing => {}
         }
         if now < message_until {
             draw_hud_text(&message, 4.0, SCREEN_H as f32 - 6.0, 14.0);
@@ -2441,6 +3000,7 @@ mod tests {
         check_wav("stomp", synthesize_stomp_sfx_wav());
         check_wav("player_hit", synthesize_player_hit_sfx_wav());
         check_wav("pit_fall", synthesize_pit_fall_sfx_wav());
+        check_wav("goal_bell", synthesize_goal_bell_sfx_wav());
         for combo in 0..KNOCK_COMBO_FREQS.len() {
             check_wav(&format!("knock[{combo}]"), synthesize_knock_sfx_wav(combo));
         }
@@ -2724,5 +3284,82 @@ mod tests {
         assert!(b2.has(Buttons::DOWN));
         assert!(b2.has(Buttons::JUMP));
         assert!(b2.has(Buttons::RUN));
+    }
+
+    #[test]
+    fn carrying_uses_grab_fox_frames_including_jumping() {
+        let loaded = load_embedded();
+        let ron = "(id: \"t\", name: \"T\", legend: { 's': \"stone\" }, rows: [\"................\", \"....P.s.........\", \"################\"])";
+        let level = Arc::new(Level::parse(ron, embedded::ENTITIES).unwrap());
+        let mut game = Game::new(level, loaded.feel.clone(), 0, &loaded.scripts);
+
+        // Settle onto ground, then jump without carrying -> raised-arm frame 5.
+        game.step(Buttons::NONE, &loaded.scripts);
+        game.step(Buttons::JUMP, &loaded.scripts);
+        assert_eq!(player_fox_frame(&game), 5);
+
+        // Reset, pick up stone block, and check carrying idle & jumping frames.
+        let mut game = Game::new(game.level.clone(), loaded.feel.clone(), 0, &loaded.scripts);
+        let rx = Buttons::RIGHT.with(Buttons::RUN);
+        for _ in 0..60 {
+            game.step(rx, &loaded.scripts);
+            if game.state.player.carrying.is_some() {
+                break;
+            }
+        }
+        assert!(game.state.player.carrying.is_some());
+        for _ in 0..35 {
+            game.step(Buttons::RUN, &loaded.scripts);
+        }
+        assert_eq!(
+            player_fox_frame(&game),
+            10,
+            "carrying idle should use frame 10"
+        );
+        game.step(Buttons::RUN.with(Buttons::JUMP), &loaded.scripts);
+        assert_eq!(
+            player_fox_frame(&game),
+            14,
+            "carrying jump-up should use grabbing frame 14 instead of raised-hand frame 5"
+        );
+    }
+
+    #[test]
+    fn level_clear_fx_triggers_bell_and_outro_animation() {
+        let loaded = load_embedded();
+        let ron = "(id: \"t\", name: \"T\", rows: [\"......G.....\", \"..P...G.....\", \"############\"])";
+        let level = Arc::new(Level::parse(ron, embedded::ENTITIES).unwrap());
+        let mut game = Game::new(level, loaded.feel.clone(), 0, &loaded.scripts);
+        let mut clear_fx = LevelClearFx::new(&game);
+
+        let mut triggered = false;
+        for _ in 0..80 {
+            game.step(Buttons::RIGHT, &loaded.scripts);
+            if clear_fx.step(&game) {
+                triggered = true;
+                break;
+            }
+        }
+        assert!(
+            triggered,
+            "touching goal should trigger level-clear bell outro"
+        );
+        assert!(clear_fx.hides_player());
+        assert!(!clear_fx.rings.is_empty());
+        assert!(!clear_fx.particles.is_empty());
+        assert_eq!(clear_fx.banner_alpha(), 0.0);
+
+        let start_x = clear_fx.fox_x;
+        for _ in 0..75 {
+            assert!(!clear_fx.step(&game));
+        }
+        assert!(
+            clear_fx.fox_x > start_x + 20.0,
+            "outro should animate the fox trotting past the goal"
+        );
+        assert!(
+            clear_fx.banner_alpha() > 0.9,
+            "stage clear banner should fade in smoothly after the celebration beat"
+        );
     }
 }

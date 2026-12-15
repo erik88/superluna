@@ -53,7 +53,7 @@ fn arena(rows: &[&str]) -> (Content, Game) {
     )
     .unwrap();
     let level_ron = format!(
-        "(id: \"test\", name: \"Test\", legend: {{ 'r': \"roller\", 'w': \"walker\", 'h': \"hopper\" }}, rows: [{}])",
+        "(id: \"test\", name: \"Test\", legend: {{ 'r': \"roller\", 'w': \"walker\", 'h': \"hopper\", 's': \"stone\" }}, rows: [{}])",
         rows.iter()
             .map(|r| format!("{r:?}"))
             .collect::<Vec<_>>()
@@ -191,15 +191,15 @@ fn stomp_rolling_roller_stops_it() {
         "....r.............#.....",
         "########################",
     ]);
-    // Stomp roller to curl it.
+    // Stomp roller to curl it (hold jump to clear it cleanly to the left).
     for _ in 0..60 {
-        g.step(Buttons::NONE, &c.scripts);
+        g.step(Buttons::parse("J").unwrap(), &c.scripts);
         if g.state.entities[0].vars.get("state").copied() == Some(1) {
             break;
         }
     }
-    // Move left, land, kick it right, then immediately jump and chase to stomp the returning roller.
-    step_n(&mut g, &c, "L", 24);
+    // Move left, land, kick it right, then jump to stomp the returning rolling roller.
+    step_n(&mut g, &c, "L", 30);
     step_n(&mut g, &c, "-", 20);
     for _ in 0..80 {
         g.step(Buttons::parse("R").unwrap(), &c.scripts);
@@ -216,7 +216,7 @@ fn stomp_rolling_roller_stops_it() {
         let p = &g.state.player;
         let dx = e.x - p.x;
         // When the returning roller approaches from the right, jump up to land on top of it.
-        let btn = if e.vx < 0 && dx > 0 && dx < 48 * 256 && p.on_ground {
+        let btn = if e.vx < 0 && dx > 0 && dx < 68 * 256 && p.on_ground {
             Buttons::parse("J").unwrap()
         } else {
             Buttons::NONE
@@ -1271,4 +1271,403 @@ fn rolling_roller_spares_non_harmful_entity() {
         "rolling roller should not kill non-harmful entities"
     );
     assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn jumping_on_still_curled_roller_kicks_without_bouncing() {
+    let (c, mut g) = arena(&[
+        "........................",
+        "......P.................",
+        "........................",
+        "......r.................",
+        "########################",
+    ]);
+    // Put the roller into stationary curled state on the ground before the player lands on it.
+    step_n(&mut g, &c, "-", 2);
+    g.state.entities[0].vars.insert("state".into(), 1);
+    g.state.entities[0].vars.insert("timer".into(), 300);
+    g.state.entities[0].vx = 0;
+
+    // Fall straight down onto the still-standing curled roller while holding JUMP.
+    let mut kicked = false;
+    for _ in 0..80 {
+        g.step(Buttons::parse("J").unwrap(), &c.scripts);
+        if g.state.entities[0].vars.get("state").copied() == Some(2) {
+            kicked = true;
+            assert!(
+                g.state.player.vy >= 0,
+                "jumping on a still-standing curled roller must not bounce the player upward (vy={})",
+                g.state.player.vy
+            );
+            break;
+        }
+    }
+    assert!(
+        kicked,
+        "landing on a still-standing curled roller should kick it"
+    );
+    // Player continues falling cleanly onto the ground without re-stomping or dying.
+    step_n(&mut g, &c, "-", 20);
+    assert_eq!(g.state.status, Status::Playing);
+    assert!(g.state.player.on_ground);
+    assert_eq!(
+        g.state.entities[0].vars.get("state").copied(),
+        Some(2),
+        "kicked roller should keep rolling after player lands past it"
+    );
+    assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn jumping_on_still_curled_roller_with_run_picks_it_up_without_bouncing() {
+    let (c, mut g) = arena(&[
+        "........................",
+        "......P.................",
+        "........................",
+        "......r.................",
+        "########################",
+    ]);
+    step_n(&mut g, &c, "-", 2);
+    g.state.entities[0].vars.insert("state".into(), 1);
+    g.state.entities[0].vars.insert("timer".into(), 300);
+    g.state.entities[0].vx = 0;
+
+    let mut picked_up = false;
+    for _ in 0..80 {
+        g.step(Buttons::parse("XJ").unwrap(), &c.scripts);
+        if g.state.player.carrying == Some(g.state.entities[0].id) {
+            picked_up = true;
+            assert!(
+                g.state.player.vy >= 0,
+                "picking up a still-standing curled roller from above must not bounce the player"
+            );
+            break;
+        }
+    }
+    assert!(
+        picked_up,
+        "landing on a still-standing curled roller while holding RUN should carry it"
+    );
+    assert_eq!(g.state.status, Status::Playing);
+    assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn running_into_enemy_while_carrying_roller_destroys_both_and_spares_player() {
+    let (c, mut g) = arena(&[
+        "................................",
+        "......P.........................",
+        "................................",
+        "......r............w............",
+        "################################",
+    ]);
+    // Stomp roller to curl it, clear left, pick it up.
+    for _ in 0..60 {
+        g.step(Buttons::parse("J").unwrap(), &c.scripts);
+        if g.state.entities[0].vars.get("state").copied() == Some(1) {
+            break;
+        }
+    }
+    step_n(&mut g, &c, "L", 30);
+    step_n(&mut g, &c, "-", 25);
+    for _ in 0..80 {
+        g.step(Buttons::parse("RX").unwrap(), &c.scripts);
+        if g.state.player.carrying.is_some() {
+            break;
+        }
+    }
+    assert!(g.state.player.carrying.is_some());
+
+    // Run straight into the walker while holding the roller in front of the player.
+    step_n(&mut g, &c, "RX", 110);
+    assert_eq!(
+        g.state.status,
+        Status::Playing,
+        "carrying a roller into an enemy from the front should spare the player"
+    );
+    assert_eq!(
+        g.state.player.carrying, None,
+        "carried roller should be destroyed on impact"
+    );
+    assert!(
+        g.state.entities.is_empty(),
+        "both the carried roller and the enemy should be removed (remaining: {:?})",
+        g.state.entities.iter().map(|e| &e.kind).collect::<Vec<_>>()
+    );
+    assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn enemy_hitting_back_of_player_carrying_roller_still_hurts() {
+    let (c, mut g) = arena(&[
+        "................................",
+        "..........P.....................",
+        "................................",
+        "..w.......r.....................",
+        "################################",
+    ]);
+    // Stomp roller, clear left, pick it up, then face right while a walker approaches from behind.
+    for _ in 0..60 {
+        g.step(Buttons::parse("J").unwrap(), &c.scripts);
+        if g.state
+            .entities
+            .iter()
+            .any(|e| e.kind == "roller" && e.vars.get("state").copied() == Some(1))
+        {
+            break;
+        }
+    }
+    step_n(&mut g, &c, "L", 28);
+    step_n(&mut g, &c, "-", 20);
+    for _ in 0..80 {
+        g.step(Buttons::parse("RX").unwrap(), &c.scripts);
+        if g.state.player.carrying.is_some() {
+            break;
+        }
+    }
+    assert!(g.state.player.carrying.is_some());
+    // Walk right and pick up the roller, then confirm walker hits player from behind.
+    let walker = g
+        .state
+        .entities
+        .iter_mut()
+        .find(|e| e.kind == "walker")
+        .unwrap();
+    // Place walker behind the player (to the left) walking rightward toward the player's back.
+    walker.x = g.state.player.x - 40 * SUB;
+    walker.vars.insert("dir".into(), 1);
+
+    step_n(&mut g, &c, "X", 200);
+    assert_eq!(
+        g.state.status,
+        Status::Dead,
+        "an enemy hitting the player from behind while carrying a roller should still hurt"
+    );
+    assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn stone_block_is_solid_for_standing_jumping_and_turns_enemies_around() {
+    let (c, mut g) = arena(&[
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        ".....P...s...w..................",
+        "################################",
+    ]);
+    // Let the walker approach the resting stone block from the right and turn around.
+    step_n(&mut g, &c, "-", 260);
+    let walker = g
+        .state
+        .entities
+        .iter()
+        .find(|e| e.kind == "walker")
+        .expect("walker should stay alive when hitting resting stone");
+    assert_eq!(
+        walker.vars.get("dir").copied(),
+        Some(1),
+        "walker should turn around after encountering the solid stone block"
+    );
+    let stone_x = g
+        .state
+        .entities
+        .iter()
+        .find(|e| e.kind == "stone")
+        .unwrap()
+        .x;
+    assert!(
+        walker.x >= stone_x + 16 * SUB,
+        "walker should not pass through the stone block"
+    );
+
+    // Walk up near the stone block, hop onto it, land, and jump off while holding RUN.
+    step_n(&mut g, &c, "R", 45);
+    step_n(&mut g, &c, "RJ", 8);
+    step_n(&mut g, &c, "R", 6);
+    step_n(&mut g, &c, "-", 35);
+    assert!(
+        g.state.player.on_ground,
+        "player should land on top of stone block"
+    );
+    let ground_feet_y = 9 * 16 * SUB;
+    let on_stone_feet_y = g.state.player.y + g.player_h_sub();
+    assert_eq!(
+        ground_feet_y - on_stone_feet_y,
+        16 * SUB,
+        "standing on stone block should elevate player by 16 px"
+    );
+
+    // Hold RUN + JUMP from on top of the stone block: must NOT grab the stone under feet,
+    // and peak height should be ~16 px higher than a normal ground standing jump.
+    let mut min_y = g.state.player.y;
+    for _ in 0..45 {
+        g.step(Buttons::parse("XJ").unwrap(), &c.scripts);
+        min_y = min_y.min(g.state.player.y);
+    }
+    assert_eq!(
+        g.state.player.carrying, None,
+        "holding RUN while jumping off top of stone block should not pick it up"
+    );
+    let peak_above_ground_px = (ground_feet_y - (min_y + g.player_h_sub())) / SUB;
+    assert!(
+        peak_above_ground_px >= 75,
+        "jumping off stone block should reach extra high (got {peak_above_ground_px} px)"
+    );
+    assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn stone_block_heavy_throw_reaches_short_distance_and_kills_enemies() {
+    let (c, mut g) = arena(&[
+        "................................",
+        "................................",
+        "................................",
+        "....P...s..w....................",
+        "################################",
+    ]);
+    // Walk right holding RUN to pick up the stone block.
+    let mut picked = false;
+    for _ in 0..80 {
+        g.step(Buttons::parse("RX").unwrap(), &c.scripts);
+        if g.state.player.carrying.is_some() {
+            picked = true;
+            break;
+        }
+    }
+    assert!(
+        picked,
+        "walking into stone block while holding RUN should pick it up"
+    );
+
+    // Stand still while carrying, position the walker right in front of the throw, then release RUN.
+    step_n(&mut g, &c, "X", 35);
+    assert_eq!(g.state.player.vx, 0);
+    let release_x = g
+        .state
+        .entities
+        .iter()
+        .find(|e| e.kind == "stone")
+        .unwrap()
+        .x;
+    let walker = g
+        .state
+        .entities
+        .iter_mut()
+        .find(|e| e.kind == "walker")
+        .unwrap();
+    walker.x = release_x + 22 * SUB;
+    walker.vars.insert("dir".into(), 1);
+    step_n(&mut g, &c, "-", 1);
+    assert_eq!(g.state.player.carrying, None);
+
+    // Let the heavy throw arc, crush the nearby walker, and slide to a short rest.
+    step_n(&mut g, &c, "-", 40);
+    assert_eq!(g.state.status, Status::Playing);
+    assert!(
+        !g.state.entities.iter().any(|e| e.kind == "walker"),
+        "enemy caught in thrown stone block should die"
+    );
+    let stone = g
+        .state
+        .entities
+        .iter()
+        .find(|e| e.kind == "stone")
+        .expect("stone block should survive after crushing an enemy");
+    assert!(stone.on_ground);
+    assert_eq!(stone.vx, 0);
+    let throw_dist_px = (stone.x - release_x) / SUB;
+    assert!(
+        (10..=42).contains(&throw_dist_px),
+        "standing heavy stone throw should travel only a short distance (got {throw_dist_px} px)"
+    );
+    assert!(g.state.script_errors.is_empty());
+}
+
+#[test]
+fn shell_jump_off_wall_reaches_high_ledge() {
+    // Ground is at row 13; a vertical bounce wall sits at cols 18-19 (rows 4..10) with an open
+    // 2-tile archway at rows 11-12, and a high optional ledge sits at row 5 (8 tiles = 128 px
+    // above ground, unreachable by a ~5-tile running jump).
+    let (c, mut g) = arena(&[
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "..................##........",
+        "..........======..##........",
+        "..................##........",
+        "..................##........",
+        "..................##........",
+        "..................##........",
+        "........P.........##........",
+        "..................##........",
+        "........r...................",
+        "############################",
+    ]);
+
+    // Stomp roller to curl it, clear left, land, then pick it up.
+    for _ in 0..60 {
+        g.step(Buttons::parse("J").unwrap(), &c.scripts);
+        if g.state.entities[0].vars.get("state").copied() == Some(1) {
+            break;
+        }
+    }
+    assert_eq!(g.state.entities[0].vars.get("state").copied(), Some(1));
+    step_n(&mut g, &c, "L", 30);
+    step_n(&mut g, &c, "-", 25);
+    for _ in 0..100 {
+        g.step(Buttons::parse("RX").unwrap(), &c.scripts);
+        if g.state.player.carrying.is_some() {
+            break;
+        }
+    }
+    assert!(g.state.player.carrying.is_some());
+
+    // Position left of the wall, then perform a shell-jump: jump toward the wall holding RXJ,
+    // release X near the wall so the shell rebounds under our feet, and hold J for the bounce.
+    let wall_x = 18 * 16 * SUB;
+    // Back up left of the wall, come to a stop, then run right at full run speed and jump at ~7 tiles from the wall.
+    while g.state.player.x > wall_x - 160 * SUB {
+        step_n(&mut g, &c, "LX", 1);
+    }
+    step_n(&mut g, &c, "X", 45);
+    assert!(g.state.player.on_ground);
+    while g.state.player.x < wall_x - 116 * SUB {
+        step_n(&mut g, &c, "RX", 1);
+    }
+    let base_state = g.state.clone();
+
+    // Verify a comfortable multi-frame shell-jump release window reaches the 8-tile-high ledge
+    // (row 5 = 128 px above ground, unreachable by a ~5-tile running jump).
+    let mut succeeded_timings = Vec::new();
+    for release_frame in 18..=32 {
+        let mut trial = Game::with_state(g.level.clone(), g.feel.clone(), base_state.clone());
+        // Jump toward the wall, then release RUN near apex while continuing toward the wall.
+        step_n(&mut trial, &c, "RXJ", release_frame);
+        let mut bounced_off_shell = false;
+        for _ in 0..95 {
+            let prev_vy = trial.state.player.vy;
+            let btn = if !bounced_off_shell { "RJ" } else { "LJ" };
+            step_n(&mut trial, &c, btn, 1);
+            if trial.state.player.vy < prev_vy - 400 {
+                bounced_off_shell = true;
+            }
+            if bounced_off_shell
+                && trial.state.player.on_ground
+                && trial.state.player.y + trial.player_h_sub() <= 5 * 16 * SUB
+            {
+                succeeded_timings.push(release_frame);
+                break;
+            }
+        }
+    }
+    assert!(
+        succeeded_timings.len() >= 3,
+        "shell-jump should have a comfortable multi-frame release window reaching the 8-tile ledge (succeeded timings: {succeeded_timings:?})"
+    );
 }

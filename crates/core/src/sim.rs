@@ -88,8 +88,10 @@ struct Contacts {
 }
 
 /// Move a box through the level one axis at a time. Speeds must stay below one tile per frame.
+#[allow(clippy::too_many_arguments)]
 fn move_body(
     level: &Level,
+    solids: &[(i32, i32, i32, i32)],
     x: &mut i32,
     y: &mut i32,
     w: i32,
@@ -102,31 +104,45 @@ fn move_body(
     let cols = |x: i32| x.div_euclid(TILE)..=(x + w - 1).div_euclid(TILE);
 
     // Horizontal.
-    let nx = *x + *vx;
+    let orig_x = *x;
+    let mut nx = orig_x + *vx;
     if *vx > 0 {
         let col = (nx + w - 1).div_euclid(TILE);
         if rows(*y).any(|r| level.tile(col, r) == Tile::Solid) {
-            *x = col * TILE - w;
+            nx = col * TILE - w;
             *vx = 0;
             c.right = true;
-        } else {
-            *x = nx;
         }
+        for &(bx, by, _bw, bh) in solids {
+            if *y < by + bh && by < *y + h && orig_x + w <= bx && nx + w > bx {
+                nx = bx - w;
+                *vx = 0;
+                c.right = true;
+            }
+        }
+        *x = nx;
     } else if *vx < 0 {
         let col = nx.div_euclid(TILE);
         if rows(*y).any(|r| level.tile(col, r) == Tile::Solid) {
-            *x = (col + 1) * TILE;
+            nx = (col + 1) * TILE;
             *vx = 0;
             c.left = true;
-        } else {
-            *x = nx;
         }
+        for &(bx, by, bw, bh) in solids {
+            if *y < by + bh && by < *y + h && orig_x >= bx + bw && nx < bx + bw {
+                nx = bx + bw;
+                *vx = 0;
+                c.left = true;
+            }
+        }
+        *x = nx;
     }
 
     // Vertical.
-    let ny = *y + *vy;
+    let orig_y = *y;
+    let mut ny = orig_y + *vy;
     if *vy > 0 {
-        let old_bottom = *y + h - 1;
+        let old_bottom = orig_y + h - 1;
         let row = (ny + h - 1).div_euclid(TILE);
         let top = row * TILE;
         let lands = cols(*x).any(|col| match level.tile(col, row) {
@@ -135,20 +151,31 @@ fn move_body(
             _ => false,
         });
         if lands {
-            *y = top - h;
+            ny = top - h;
             *vy = 0;
             c.ground = true;
-        } else {
-            *y = ny;
         }
+        for &(bx, by, bw, _bh) in solids {
+            if *x < bx + bw && bx < *x + w && orig_y + h <= by && ny + h > by {
+                ny = by - h;
+                *vy = 0;
+                c.ground = true;
+            }
+        }
+        *y = ny;
     } else if *vy < 0 {
         let row = ny.div_euclid(TILE);
         if cols(*x).any(|col| level.tile(col, row) == Tile::Solid) {
-            *y = (row + 1) * TILE;
+            ny = (row + 1) * TILE;
             *vy = 0;
-        } else {
-            *y = ny;
         }
+        for &(bx, by, bw, bh) in solids {
+            if *x < bx + bw && bx < *x + w && orig_y >= by + bh && ny < by + bh {
+                ny = by + bh;
+                *vy = 0;
+            }
+        }
+        *y = ny;
     }
     c
 }
@@ -178,6 +205,17 @@ fn box_hits_solid(level: &Level, x: i32, y: i32, w: i32, h: i32) -> bool {
     false
 }
 
+fn box_hits_solid_any(
+    level: &Level,
+    solids: &[(i32, i32, i32, i32)],
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> bool {
+    box_hits_solid(level, x, y, w, h) || solids.iter().any(|&b| overlaps((x, y, w, h), b))
+}
+
 /// Duration (frames) for a carried entity to cross over when the player flips direction.
 const CARRY_TURN_FRAMES: u8 = 8;
 
@@ -202,14 +240,17 @@ fn carry_pos(p: &Player, pw: i32, ph: i32, ew: i32, eh: i32, use_turn: bool) -> 
 }
 
 /// Safe release position for a carried entity, clamping away from solid walls so it never embeds.
+#[allow(clippy::too_many_arguments)]
 fn resolve_release_pos(
     level: &Level,
+    solids: &[(i32, i32, i32, i32)],
     p: &Player,
     pw: i32,
     ph: i32,
     ew: i32,
     eh: i32,
     gentle: bool,
+    solid_entity: bool,
 ) -> (i32, i32) {
     let (tx, ty) = if gentle {
         let x = if p.facing >= 0 { p.x + pw } else { p.x - ew };
@@ -219,10 +260,14 @@ fn resolve_release_pos(
             p.y + ph - eh - 2 * SUB
         };
         (x, y)
+    } else if solid_entity {
+        let x = if p.facing >= 0 { p.x + pw } else { p.x - ew };
+        let y = p.y + ph - eh - SUB;
+        (x, y)
     } else {
         carry_pos(p, pw, ph, ew, eh, false)
     };
-    if !box_hits_solid(level, tx, ty, ew, eh) {
+    if !box_hits_solid_any(level, solids, tx, ty, ew, eh) {
         return (tx, ty);
     }
     let clamped = if p.facing >= 0 {
@@ -232,7 +277,7 @@ fn resolve_release_pos(
         let col = tx.div_euclid(TILE);
         (col + 1) * TILE
     };
-    if !box_hits_solid(level, clamped, ty, ew, eh) {
+    if !box_hits_solid_any(level, solids, clamped, ty, ew, eh) {
         return (clamped, ty);
     }
     (p.x + (pw - ew) / 2, p.y + ph - eh)
@@ -350,7 +395,37 @@ impl Game {
         self.state.frame += 1;
     }
 
+    /// Solid entity hitboxes currently active in the world (excluding carried/removed entities).
+    fn solid_entity_boxes(
+        &self,
+        exclude_id: Option<u32>,
+        only_at_rest: bool,
+    ) -> Vec<(i32, i32, i32, i32)> {
+        let carrying = self.state.player.carrying;
+        self.state
+            .entities
+            .iter()
+            .filter_map(|e| {
+                if carrying == Some(e.id)
+                    || exclude_id == Some(e.id)
+                    || e.vars.contains_key(REMOVED)
+                {
+                    return None;
+                }
+                let def = &self.level.defs[&e.kind];
+                if !def.solid {
+                    return None;
+                }
+                if only_at_rest && (e.vx != 0 || e.vy != 0 || !e.on_ground) {
+                    return None;
+                }
+                Some((e.x, e.y, def.w * SUB, def.h * SUB))
+            })
+            .collect()
+    }
+
     fn step_player(&mut self, b: Buttons) {
+        let solids = self.solid_entity_boxes(None, false);
         let f = &*self.feel;
         let p = &mut self.state.player;
         let dir = b.dir_x();
@@ -359,8 +434,9 @@ impl Game {
         // Crouch state transitions on the ground, keeping the player's feet anchored.
         // Airborne crouch (from crouch-jumping or sliding off a ledge) stays latched until landing.
         let dh = (f.player_h - f.player_crouch_h) * SUB;
-        let can_stand = !box_hits_solid(
+        let can_stand = !box_hits_solid_any(
             &self.level,
+            &solids,
             p.x,
             p.y - dh,
             f.player_w * SUB,
@@ -476,7 +552,16 @@ impl Game {
 
         let was_on_ground = p.on_ground;
         let (w, h) = (f.player_w * SUB, f.current_player_h(p.crouching) * SUB);
-        let c = move_body(&self.level, &mut p.x, &mut p.y, w, h, &mut p.vx, &mut p.vy);
+        let c = move_body(
+            &self.level,
+            &solids,
+            &mut p.x,
+            &mut p.y,
+            w,
+            h,
+            &mut p.vx,
+            &mut p.vy,
+        );
         p.on_ground = c.ground;
         if p.on_ground && !was_on_ground {
             // Immediate 0-frame crouch transition on landing, keeping feet anchored.
@@ -486,8 +571,9 @@ impl Game {
                     p.crouching = true;
                 }
             } else if p.crouching {
-                let landing_can_stand = !box_hits_solid(
+                let landing_can_stand = !box_hits_solid_any(
                     &self.level,
+                    &solids,
                     p.x,
                     p.y - dh,
                     f.player_w * SUB,
@@ -549,18 +635,21 @@ impl Game {
         }
         // Run button released: drop or kick the carried entity.
         let gentle = buttons.has(Buttons::DOWN);
-        let (ew, eh) = {
+        let (ew, eh, solid_entity) = {
             let def = &self.level.defs[&self.state.entities[idx].kind];
-            (def.w * SUB, def.h * SUB)
+            (def.w * SUB, def.h * SUB, def.solid)
         };
+        let solids = self.solid_entity_boxes(Some(id), false);
         let (rx, ry) = resolve_release_pos(
             &self.level,
+            &solids,
             &self.state.player,
             self.feel.player_w * SUB,
             self.player_h_sub(),
             ew,
             eh,
             gentle,
+            solid_entity,
         );
         self.state.player.carrying = None;
         self.state.player.carry_turn = 0;
@@ -606,19 +695,36 @@ impl Game {
                 self.sync_carried();
                 continue;
             }
-            let def = &self.level.defs[&self.state.entities[i].kind];
-            let (w, h, gravity, g_accel, max_fall) = (
-                def.w * SUB,
-                def.h * SUB,
-                def.gravity,
-                def.gravity_accel.unwrap_or(self.feel.gravity),
-                def.max_fall.unwrap_or(self.feel.max_fall),
-            );
+            let (id, w, h, gravity, g_accel, max_fall, harmful) = {
+                let e = &self.state.entities[i];
+                let def = &self.level.defs[&e.kind];
+                (
+                    e.id,
+                    def.w * SUB,
+                    def.h * SUB,
+                    def.gravity,
+                    def.gravity_accel.unwrap_or(self.feel.gravity),
+                    def.max_fall.unwrap_or(self.feel.max_fall),
+                    def.harmful,
+                )
+            };
+            // Harmful enemies stop/turn at resting solid blocks, while moving/thrown solid blocks
+            // remain pass-through for enemies so they overlap and trigger `on_collide`.
+            let solids = self.solid_entity_boxes(Some(id), harmful);
             let e = &mut self.state.entities[i];
             if gravity {
                 e.vy = (e.vy + g_accel).min(max_fall);
             }
-            let c = move_body(&self.level, &mut e.x, &mut e.y, w, h, &mut e.vx, &mut e.vy);
+            let c = move_body(
+                &self.level,
+                &solids,
+                &mut e.x,
+                &mut e.y,
+                w,
+                h,
+                &mut e.vx,
+                &mut e.vy,
+            );
             e.on_ground = c.ground;
             e.hit_wall_left = c.left;
             e.hit_wall_right = c.right;
@@ -646,6 +752,7 @@ impl Game {
             hit_wall_left: e.hit_wall_left,
             hit_wall_right: e.hit_wall_right,
             harmful: def.harmful,
+            solid: def.solid,
             vars: e.vars.clone(),
         }
     }
@@ -667,14 +774,16 @@ impl Game {
         }
     }
 
+    /// Apply commands returned by a script hook. Returns `true` if `Command::NoBounce` was issued.
     fn apply_commands(
         &mut self,
         me_idx: usize,
         other_idx: Option<usize>,
         cmds: Vec<Command>,
         emitted: &mut Vec<String>,
-    ) {
+    ) -> bool {
         let mut picked_up = false;
+        let mut no_bounce = false;
         for cmd in cmds {
             match cmd {
                 Command::SetVx(v) => {
@@ -704,12 +813,16 @@ impl Game {
                         picked_up = true;
                     }
                 }
+                Command::NoBounce => {
+                    no_bounce = true;
+                }
             }
         }
         if picked_up {
             self.state.player.carry_turn = 0;
             self.sync_carried();
         }
+        no_bounce
     }
 
     fn push_script_error(&mut self, i: usize, script_id: &str, hook: &Hook, msg: &str) {
@@ -727,15 +840,16 @@ impl Game {
         }
     }
 
+    /// Run a script hook. Returns `true` if the hook issued `Command::NoBounce`.
     fn run_hook(
         &mut self,
         i: usize,
         hook: &Hook,
         scripts: &dyn ScriptBackend,
         emitted: &mut Vec<String>,
-    ) {
+    ) -> bool {
         if self.state.entities[i].vars.contains_key(REMOVED) {
-            return;
+            return false;
         }
         let script_id = self.level.defs[&self.state.entities[i].kind].script.clone();
         let input = HookInput {
@@ -748,7 +862,10 @@ impl Game {
         let world: Arc<dyn WorldQuery> = self.level.clone();
         match scripts.call(&script_id, hook, &input, world) {
             Ok(cmds) => self.apply_commands(i, None, cmds, emitted),
-            Err(msg) => self.push_script_error(i, &script_id, hook, &msg),
+            Err(msg) => {
+                self.push_script_error(i, &script_id, hook, &msg);
+                false
+            }
         }
     }
 
@@ -762,13 +879,12 @@ impl Game {
         if self.state.entities.len() < 2 {
             return;
         }
-        let carrying = self.state.player.carrying;
         let active: Vec<Option<ActiveEntity>> = self
             .state
             .entities
             .iter()
             .map(|e| {
-                if carrying == Some(e.id) || e.vars.contains_key(REMOVED) {
+                if e.vars.contains_key(REMOVED) {
                     return None;
                 }
                 let def = &self.level.defs[&e.kind];
@@ -841,7 +957,9 @@ impl Game {
         let mut emitted = Vec::new();
         for (me_idx, other_idx, script_id, res) in results {
             match res {
-                Ok(cmds) => self.apply_commands(me_idx, Some(other_idx), cmds, &mut emitted),
+                Ok(cmds) => {
+                    self.apply_commands(me_idx, Some(other_idx), cmds, &mut emitted);
+                }
                 Err(msg) => self.push_script_error(me_idx, &script_id, &Hook::Collide, &msg),
             }
         }
@@ -859,35 +977,51 @@ impl Game {
             self.player_h_sub(),
         );
         let mut stomped = false;
+        let mut should_bounce = false;
         let mut emitted = Vec::new();
         for i in 0..self.state.entities.len() {
             if self.state.player.carrying == Some(self.state.entities[i].id) {
                 continue;
             }
-            let (ebox, stompable, harmful, script_id) = {
+            let (ebox, stompable, harmful, solid, script_id) = {
                 let e = &self.state.entities[i];
                 let def = &self.level.defs[&e.kind];
                 (
                     (e.x, e.y, def.w * SUB, def.h * SUB),
                     def.stompable,
                     def.harmful,
+                    def.solid,
                     def.script.clone(),
                 )
             };
-            if !overlaps(pbox, ebox) {
+            // Solid entities stop the player flush on horizontal contact, so include flush side
+            // contact (strict vertical overlap, closed horizontal contact) for grab/touch hooks
+            // without triggering while standing on top.
+            let touched = overlaps(pbox, ebox)
+                || (solid
+                    && pbox.1 < ebox.1 + ebox.3
+                    && ebox.1 < pbox.1 + pbox.3
+                    && pbox.0 <= ebox.0 + ebox.2
+                    && ebox.0 <= pbox.0 + pbox.2);
+            if !touched {
                 continue;
             }
             // A stomp: falling, and the player's feet were above the enemy's upper half.
             if stompable && self.state.player.vy > 0 && prev_bottom <= ebox.1 + ebox.3 / 2 {
-                if scripts.has_handler(&script_id, &Hook::Stomp) {
-                    self.run_hook(i, &Hook::Stomp, scripts, &mut emitted);
+                let no_bounce = if scripts.has_handler(&script_id, &Hook::Stomp) {
+                    let nb = self.run_hook(i, &Hook::Stomp, scripts, &mut emitted);
                     if self.state.status == Status::Dead {
                         break;
                     }
+                    nb
                 } else {
                     self.state.entities[i].vars.insert(REMOVED.into(), 1);
-                }
+                    false
+                };
                 stomped = true;
+                if !no_bounce {
+                    should_bounce = true;
+                }
             } else if !stomped {
                 if scripts.has_handler(&script_id, &Hook::Touch) {
                     self.run_hook(i, &Hook::Touch, scripts, &mut emitted);
@@ -906,7 +1040,7 @@ impl Game {
         if self.state.status == Status::Dead {
             return;
         }
-        if stomped {
+        if should_bounce {
             self.state.player.vy = if b.has(Buttons::JUMP) {
                 -self.feel.stomp_bounce_held
             } else {

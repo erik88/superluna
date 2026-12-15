@@ -13,6 +13,7 @@ const SLIDE_DECEL = 34;  // ground friction deceleration for gentle put-down & t
 const WAKE_FRAMES = 300; // 5 seconds standing still before uncurling
 const STOMP_GRACE = 8;   // frames after stomp so bounce-off overlap does not auto-kick
 const KICK_GRACE = 15;   // frames after kick so the player clears the ball cleanly (even off nearby walls)
+const KICK_STOMP_GRACE = 5; // frames after top-kicking a curled ball so non-bouncing fall does not re-stomp it
 const TOSS_GRACE = 14;   // frames after upward toss so it clears the player cleanly
 const DROP_LOCK = 4;     // frames to latch gentle-drop overlap until player separates
 
@@ -34,6 +35,7 @@ fn on_spawn(e) {
     e.set_var("roll_speed", global::ROLL_SPEED);
     e.set_var("timer", 0);
     e.set_var("grace", 0);
+    e.set_var("stomp_grace", 0);
     e.set_var("drop_lock", 0);
 }
 
@@ -41,6 +43,10 @@ fn on_tick(e) {
     let grace = e.get_var("grace");
     if grace > 0 {
         e.set_var("grace", grace - 1);
+    }
+    let stomp_grace = e.get_var("stomp_grace");
+    if stomp_grace > 0 {
+        e.set_var("stomp_grace", stomp_grace - 1);
     }
     let drop_lock = e.get_var("drop_lock");
     if drop_lock > 0 {
@@ -111,17 +117,39 @@ fn on_tick(e) {
 fn on_stomp(e) {
     let state = e.get_var("state");
     if state == global::CURLED {
-        let dir = kick_dir(e);
-        e.set_var("state", global::ROLL);
-        e.set_var("dir", dir);
-        e.set_var("roll_speed", global::ROLL_SPEED);
-        e.set_var("timer", 0);
-        e.set_var("grace", global::KICK_GRACE);
-        e.set_vx(dir * global::ROLL_SPEED);
+        e.no_bounce();
+        if e.get_var("grace") > 0 {
+            return;
+        }
+        if e.player_run && !e.player_carrying {
+            e.set_var("state", global::CARRIED);
+            e.set_var("timer", 0);
+            e.set_var("grace", 0);
+            e.set_var("drop_lock", 0);
+            e.set_vx(0);
+            e.set_vy(0);
+            e.carry();
+        } else if e.get_var("drop_lock") > 0 {
+            e.set_var("drop_lock", 2);
+        } else {
+            let dir = kick_dir(e);
+            e.set_var("state", global::ROLL);
+            e.set_var("dir", dir);
+            e.set_var("roll_speed", global::ROLL_SPEED);
+            e.set_var("timer", 0);
+            e.set_var("grace", global::KICK_GRACE);
+            e.set_var("stomp_grace", global::KICK_STOMP_GRACE);
+            e.set_vx(dir * global::ROLL_SPEED);
+        }
     } else {
+        if state == global::ROLL && e.get_var("stomp_grace") > 0 {
+            e.no_bounce();
+            return;
+        }
         e.set_var("state", global::CURLED);
         e.set_var("timer", global::WAKE_FRAMES);
         e.set_var("grace", global::STOMP_GRACE);
+        e.set_var("stomp_grace", 0);
         e.set_vx(0);
     }
 }
@@ -192,7 +220,10 @@ fn on_collide(e, other) {
         return;
     }
     let state = e.get_var("state");
-    if state == global::ROLL || (state == global::CURLED && (e.vx != 0 || e.vy != 0 || !e.on_ground)) {
+    if state == global::CARRIED {
+        e.remove_other();
+        e.remove();
+    } else if state == global::ROLL || (state == global::CURLED && (e.vx != 0 || e.vy != 0 || !e.on_ground)) {
         e.remove_other();
     }
 }

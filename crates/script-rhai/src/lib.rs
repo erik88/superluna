@@ -6,10 +6,11 @@
 //!   `center_x`, `center_y`, `w`, `h`; `player_x`, `player_y` (player centre).
 //! - Reads (sub-pixels, 256 per pixel): `x`, `y`, `vx`, `vy`, `player_vx`, `player_vy`.
 //! - Reads: `id`, `kind`, `frame`, `on_ground`, `hit_wall_left`, `hit_wall_right`, `harmful`,
-//!   `player_facing`, `player_run`, `player_up`, `player_down`, `player_carrying`, `is_carried`.
+//!   `solid`, `player_facing`, `player_run`, `player_up`, `player_down`, `player_carrying`,
+//!   `is_carried`.
 //! - Script state: `e.get_var("name")` (0 if unset), `e.set_var("name", value)`.
 //! - Commands: `e.set_vx(v)`, `e.set_vy(v)`, `e.emit("event")`, `e.remove()`, `e.remove_other()`,
-//!   `e.hurt_player()`, `e.carry()`.
+//!   `e.hurt_player()`, `e.carry()`, `e.no_bounce()`.
 //! - Queries: `e.solid_at(px, py)`, `e.floor_at(px, py)`, `e.rand(n)` (deterministic, 0..n).
 //!
 //! Handlers: `on_spawn(e)`, `on_tick(e)`, `on_stomp(e)`, `on_touch(e)`, `on_release(e)`,
@@ -120,6 +121,7 @@ impl RhaiBackend {
         engine.register_get("hit_wall_left", |c: &mut Ctx| c.input.me.hit_wall_left);
         engine.register_get("hit_wall_right", |c: &mut Ctx| c.input.me.hit_wall_right);
         engine.register_get("harmful", |c: &mut Ctx| c.input.me.harmful);
+        engine.register_get("solid", |c: &mut Ctx| c.input.me.solid);
         engine.register_get("player_x", |c: &mut Ctx| {
             let p = &c.input.player;
             i64::from(p.x.div_euclid(SUB) + p.w / 2)
@@ -163,6 +165,7 @@ impl RhaiBackend {
         engine.register_fn("remove_other", |c: &mut Ctx| c.push(Command::RemoveOther));
         engine.register_fn("hurt_player", |c: &mut Ctx| c.push(Command::HurtPlayer));
         engine.register_fn("carry", |c: &mut Ctx| c.push(Command::Carry));
+        engine.register_fn("no_bounce", |c: &mut Ctx| c.push(Command::NoBounce));
 
         engine.register_type_with_name::<OtherEntity>("OtherEntity");
         engine.register_get("id", |o: &mut OtherEntity| i64::from(o.0.id));
@@ -191,6 +194,7 @@ impl RhaiBackend {
         engine.register_get("hit_wall_left", |o: &mut OtherEntity| o.0.hit_wall_left);
         engine.register_get("hit_wall_right", |o: &mut OtherEntity| o.0.hit_wall_right);
         engine.register_get("harmful", |o: &mut OtherEntity| o.0.harmful);
+        engine.register_get("solid", |o: &mut OtherEntity| o.0.solid);
         engine.register_fn("get_var", |o: &mut OtherEntity, name: &str| {
             o.0.vars.get(name).copied().unwrap_or(0)
         });
@@ -423,6 +427,12 @@ mod tests {
                 .unwrap(),
             vec![Command::HurtPlayer]
         );
+    }
+
+    #[test]
+    fn no_bounce_command() {
+        let cmds = run("fn on_stomp(e) { e.no_bounce(); }", Hook::Stomp).unwrap();
+        assert_eq!(cmds, vec![Command::NoBounce]);
     }
 
     #[test]

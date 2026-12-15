@@ -4,4 +4,5 @@
     "walker": (script: "walker", w: 14, h: 14),
     "hopper": (script: "hopper", w: 14, h: 12),
     "roller": (script: "roller", w: 14, h: 14, gravity_accel: Some(48), max_fall: Some(1024)),
+    "stone": (script: "stone", w: 16, h: 16, gravity_accel: Some(104), max_fall: Some(1280), stompable: false, harmful: false, solid: true),
 }

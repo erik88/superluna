@@ -8,7 +8,7 @@ const FEEL: &str = include_str!("../../../content/feel.ron");
 const ENTITIES: &str = include_str!("../../../content/entities.ron");
 const LEVELS: [&str; 1] = [include_str!("../../../content/levels/meadow-1.ron")];
 const REPLAYS: [&str; 1] = [include_str!("../../../content/levels/meadow-1.replay")];
-const SCRIPTS: [(&str, &str); 3] = [
+const SCRIPTS: [(&str, &str); 4] = [
     (
         "walker",
         include_str!("../../../content/scripts/walker.rhai"),
@@ -21,6 +21,7 @@ const SCRIPTS: [(&str, &str); 3] = [
         "roller",
         include_str!("../../../content/scripts/roller.rhai"),
     ),
+    ("stone", include_str!("../../../content/scripts/stone.rhai")),
 ];
 
 /// Number of embedded replays that pass, or -1 if the content fails to load.

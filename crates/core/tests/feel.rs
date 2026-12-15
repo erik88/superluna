@@ -852,8 +852,8 @@ fn deterministic() {
 fn one_tile_gap_arena(gap_start: usize, gap_end: usize) -> Arc<Level> {
     let w = 40;
     let mut rows = vec![".".repeat(w); 14];
-    for r in 8..=10 {
-        rows[r].replace_range(gap_start..gap_end, &"#".repeat(gap_end - gap_start));
+    for row in &mut rows[8..=10] {
+        row.replace_range(gap_start..gap_end, &"#".repeat(gap_end - gap_start));
     }
     rows[11].replace_range(2..3, "P");
     rows[12] = "#".repeat(w);
