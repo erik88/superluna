@@ -1,0 +1,20 @@
+# replay v1
+level meadow-2
+seed 0
+inputs 36*RX 30*RJX 6*RX 6*RJX 6*RX 36*RJX 6*RX 48*RJX 12*RX 6*RJX 6*RX 12*RJX
+inputs 18*RX 30*RJX 12*RX 36*RJX 12*RX 24*RJX 6*RX 18*RJX 12*RX 12*RJX 6*RX 36*RJX
+inputs 6*RX 12*RJX 6*RX 12*RJX 12*RX 24*RJX 18*RX 24*RJX 6*RX 48*RJX 6*RX 6*RJX
+inputs 6*RX 18*RJX 6*RX 6*RJX 6*RX 48*RJX 6*RX
+check 60 e8d695d513531475
+check 120 153266c78341e2fe
+check 180 db4115d3146970dc
+check 240 3e789ae62a2a0aed
+check 300 124a04903eddeabe
+check 360 cc49aeb3e3ddbb4f
+check 420 238f182654ca7fcc
+check 480 4c89bdbf53f8b19e
+check 540 572bb9f6bfb7c4f7
+check 600 61755456383d0b68
+check 660 1f8181725aa9b450
+check 708 92dafe8c333fe541
+end won 708

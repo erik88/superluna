@@ -1,31 +1,49 @@
 //! Playable frontend (macroquad) for desktop and web with 16-bit storybook pixel art.
 //!
-//! Keys: arrows or A/D move, Z / Space / K jump, X / Shift / J run, R restart, M mute music,
-//! F2 reload content from disk (desktop), F5 save a replay of this attempt (desktop).
-//! Desktop gamepads: D-pad / Left Stick move, South/East jump, West/North/Triggers run,
-//! Select restarts anytime, Start restarts on clear/retry.
+//! Keys: arrows or A/D move, Z / Space / K jump / confirm, X / Shift / J run, Esc pause, R restart,
+//! M mute music, F2 reload content from disk (desktop), F5 save a replay of this attempt (desktop).
+//! Desktop gamepads: D-pad / Left Stick move, South/East jump / confirm, West/North/Triggers run,
+//! Select restarts anytime, Start pauses or confirms.
+
+mod overworld;
+mod overworld_art;
 
 use macroquad::audio::{
     PlaySoundParams, Sound, load_sound_from_bytes, play_sound, set_sound_volume, stop_sound,
 };
 use macroquad::prelude::*;
+use overworld::{
+    MAP_SFX_VOLUME, OverworldFx, PauseChoice, PauseMenu, SECRET_SHRINE_SFX_VOLUME,
+    build_world_caches, draw_overworld, draw_pause_menu, read_map_dir,
+    synthesize_map_enter_sfx_wav, synthesize_map_locked_sfx_wav, synthesize_map_reveal_sfx_wav,
+    synthesize_map_step_sfx_wav, synthesize_map_warp_sfx_wav, synthesize_secret_shrine_sfx_wav,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use superluna_core::{
-    Buttons, CoinKind, Entity, Feel, Game, Level, SCREEN_H, SCREEN_W, SUB, SemiSolidCell,
-    SemiSolidSlope, SlopeKind, Status, TILE_PX, Tile,
+    Buttons, CoinKind, EXIT_NORMAL, EXIT_SECRET, Entity, Feel, Game, Level, OverworldEvent,
+    OverworldState, SCREEN_H, SCREEN_W, SUB, SemiSolidCell, SemiSolidSlope, SlopeKind, Status,
+    TILE_PX, Tile, WorldMap, WorldProgress, validate_worlds,
 };
 use superluna_script_rhai::RhaiBackend;
 
 const SCALE: i32 = 3;
-#[cfg(not(target_arch = "wasm32"))]
-const LEVEL_ID: &str = "meadow-1";
+const DEFAULT_WORLD_ID: &str = "sunlit-meadow";
 
 /// Content compiled into the binary, so the web build needs no file access.
 mod embedded {
     pub const FEEL: &str = include_str!("../../../content/feel.ron");
     pub const ENTITIES: &str = include_str!("../../../content/entities.ron");
-    pub const LEVEL: &str = include_str!("../../../content/levels/meadow-1.ron");
+    pub const LEVELS: [&str; 4] = [
+        include_str!("../../../content/levels/meadow-1.ron"),
+        include_str!("../../../content/levels/meadow-2.ron"),
+        include_str!("../../../content/levels/meadow-secret.ron"),
+        include_str!("../../../content/levels/moonlit-1.ron"),
+    ];
+    pub const WORLDS: [&str; 2] = [
+        include_str!("../../../content/worlds/sunlit-meadow.ron"),
+        include_str!("../../../content/worlds/moonlit-ridge.ron"),
+    ];
     pub const SCRIPTS: [(&str, &str); 4] = [
         (
             "walker",
@@ -41,19 +59,31 @@ mod embedded {
         ),
         ("stone", include_str!("../../../content/scripts/stone.rhai")),
     ];
-    pub const MUSIC: [(&str, &[u8]); 1] = [(
-        "02-whimsical-hillside.mp3",
-        include_bytes!("../../../content/music/02-whimsical-hillside.mp3"),
-    )];
+    pub const MUSIC: [(&str, &[u8]); 3] = [
+        (
+            "01-sunny-meadow.mp3",
+            include_bytes!("../../../content/music/01-sunny-meadow.mp3"),
+        ),
+        (
+            "02-whimsical-hillside.mp3",
+            include_bytes!("../../../content/music/02-whimsical-hillside.mp3"),
+        ),
+        (
+            "03-athletic-groove.mp3",
+            include_bytes!("../../../content/music/03-athletic-groove.mp3"),
+        ),
+    ];
     pub const TILES_MEADOW: &[u8] = include_bytes!("../../../content/tilesets/meadow.png");
     pub const TILES_SEMISOLIDS: &[u8] = include_bytes!("../../../content/tilesets/semisolids.png");
     pub const TILES_SLOPES: &[u8] = include_bytes!("../../../content/tilesets/slopes.png");
+    pub const TILES_OVERWORLD: &[u8] = include_bytes!("../../../content/tilesets/overworld.png");
     pub const BG_SKY: &[u8] = include_bytes!("../../../content/tilesets/meadow_sky.png");
     pub const BG_HILLS_FAR: &[u8] =
         include_bytes!("../../../content/tilesets/meadow_hills_far.png");
     pub const BG_HILLS_NEAR: &[u8] =
         include_bytes!("../../../content/tilesets/meadow_hills_near.png");
     pub const SPRITE_FOX: &[u8] = include_bytes!("../../../content/sprites/fox.png");
+    pub const SPRITE_FOX_MAP: &[u8] = include_bytes!("../../../content/sprites/fox_map.png");
     pub const SPRITE_WALKER: &[u8] = include_bytes!("../../../content/sprites/walker.png");
     pub const SPRITE_HOPPER: &[u8] = include_bytes!("../../../content/sprites/hopper.png");
     pub const SPRITE_ROLLER: &[u8] = include_bytes!("../../../content/sprites/roller.png");
@@ -61,19 +91,21 @@ mod embedded {
     pub const SPRITE_COINS: &[u8] = include_bytes!("../../../content/sprites/coins.png");
 }
 
-struct Art {
+pub(crate) struct Art {
     tiles: Texture2D,
     semisolids: Texture2D,
     slopes: Texture2D,
+    pub(crate) overworld: Texture2D,
     sky: Texture2D,
     hills_far: Texture2D,
     hills_near: Texture2D,
     fox: Texture2D,
+    pub(crate) fox_map: Texture2D,
     walker: Texture2D,
     hopper: Texture2D,
     roller: Texture2D,
     stone: Texture2D,
-    coins: Texture2D,
+    pub(crate) coins: Texture2D,
 }
 
 fn texture_from_png(bytes: &[u8]) -> Texture2D {
@@ -102,6 +134,7 @@ impl Art {
             tiles: load_texture_asset("tilesets/meadow.png", embedded::TILES_MEADOW),
             semisolids: load_texture_asset("tilesets/semisolids.png", embedded::TILES_SEMISOLIDS),
             slopes: load_texture_asset("tilesets/slopes.png", embedded::TILES_SLOPES),
+            overworld: load_texture_asset("tilesets/overworld.png", embedded::TILES_OVERWORLD),
             sky: load_texture_asset("tilesets/meadow_sky.png", embedded::BG_SKY),
             hills_far: load_texture_asset("tilesets/meadow_hills_far.png", embedded::BG_HILLS_FAR),
             hills_near: load_texture_asset(
@@ -109,6 +142,7 @@ impl Art {
                 embedded::BG_HILLS_NEAR,
             ),
             fox: load_texture_asset("sprites/fox.png", embedded::SPRITE_FOX),
+            fox_map: load_texture_asset("sprites/fox_map.png", embedded::SPRITE_FOX_MAP),
             walker: load_texture_asset("sprites/walker.png", embedded::SPRITE_WALKER),
             hopper: load_texture_asset("sprites/hopper.png", embedded::SPRITE_HOPPER),
             roller: load_texture_asset("sprites/roller.png", embedded::SPRITE_ROLLER),
@@ -138,7 +172,7 @@ const KNOCK_COMBO_FREQS: [f32; 8] = [
     1318.51, // E6
 ];
 
-fn pcm_to_wav(sample_rate: u32, pcm: &[i16]) -> Vec<u8> {
+pub(crate) fn pcm_to_wav(sample_rate: u32, pcm: &[i16]) -> Vec<u8> {
     let data_bytes = (pcm.len() * 2) as u32;
     let byte_rate = sample_rate * 2;
     let mut wav = Vec::with_capacity(44 + data_bytes as usize);
@@ -1892,9 +1926,13 @@ impl LevelClearFx {
 
     fn find_bell_pos(game: &Game) -> (f32, f32) {
         let lvl = &game.level;
+        let secret = game.state.won_exit.as_deref() == Some(EXIT_SECRET);
         for r in 0..lvl.height {
             for c in 0..lvl.width {
-                if lvl.tile(c, r) == Tile::Goal {
+                if secret && lvl.tile(c, r) == Tile::SecretGoal {
+                    return ((c * TILE_PX + 8) as f32, (r * TILE_PX + 6) as f32);
+                }
+                if !secret && lvl.tile(c, r) == Tile::Goal {
                     // Bell hangs on the arm one tile left of the top goal post tile.
                     return ((c * TILE_PX - 11) as f32, (r * TILE_PX + 10) as f32);
                 }
@@ -2355,23 +2393,61 @@ impl MusicPlayer {
 
 struct Loaded {
     feel: Arc<Feel>,
-    level: Arc<Level>,
+    levels: BTreeMap<String, Arc<Level>>,
+    worlds: BTreeMap<String, Arc<WorldMap>>,
     scripts: RhaiBackend,
+}
+
+impl Loaded {
+    fn level(&self, id: &str) -> Option<Arc<Level>> {
+        self.levels.get(id).cloned()
+    }
+
+    fn world(&self, id: &str) -> Option<Arc<WorldMap>> {
+        self.worlds.get(id).cloned()
+    }
+
+    fn default_world_id(&self) -> String {
+        if self.worlds.contains_key(DEFAULT_WORLD_ID) {
+            DEFAULT_WORLD_ID.to_string()
+        } else {
+            self.worlds
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| DEFAULT_WORLD_ID.to_string())
+        }
+    }
 }
 
 fn build(
     feel: &str,
     entities: &str,
-    level: &str,
+    levels: &[String],
+    worlds: &[String],
     scripts: &[(String, String)],
 ) -> Result<Loaded, String> {
     let mut backend = RhaiBackend::new();
     for (id, src) in scripts {
         backend.load(id, src)?;
     }
+    let mut level_map = BTreeMap::new();
+    for src in levels {
+        let lvl = Level::parse(src, entities).map_err(|e| e.to_string())?;
+        level_map.insert(lvl.id.clone(), Arc::new(lvl));
+    }
+    let mut world_map = BTreeMap::new();
+    for src in worlds {
+        let world = WorldMap::parse(src).map_err(|e| e.to_string())?;
+        world_map.insert(world.id.clone(), Arc::new(world));
+    }
+    if !world_map.is_empty() {
+        validate_worlds(&world_map, &level_map).map_err(|errs| errs.join("; "))?;
+    }
     Ok(Loaded {
         feel: Arc::new(Feel::from_ron(feel)?),
-        level: Arc::new(Level::parse(level, entities).map_err(|e| e.to_string())?),
+        levels: level_map,
+        worlds: world_map,
         scripts: backend,
     })
 }
@@ -2381,10 +2457,13 @@ fn load_embedded() -> Loaded {
         .iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect();
+    let levels: Vec<String> = embedded::LEVELS.iter().map(|s| (*s).to_string()).collect();
+    let worlds: Vec<String> = embedded::WORLDS.iter().map(|s| (*s).to_string()).collect();
     build(
         embedded::FEEL,
         embedded::ENTITIES,
-        embedded::LEVEL,
+        &levels,
+        &worlds,
         &scripts,
     )
     .expect("embedded content is valid")
@@ -2397,23 +2476,37 @@ fn load_from_disk() -> Result<Loaded, String> {
     let read = |p: std::path::PathBuf| {
         std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))
     };
+    let read_dir_ext = |sub: &str, ext: &str| -> Result<Vec<std::path::PathBuf>, String> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir.join(sub))
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == ext))
+            .collect();
+        entries.sort();
+        Ok(entries)
+    };
     let mut scripts = Vec::new();
-    let mut entries: Vec<_> = std::fs::read_dir(dir.join("scripts"))
-        .map_err(|e| e.to_string())?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "rhai"))
-        .collect();
-    entries.sort();
-    for p in entries {
+    for p in read_dir_ext("scripts", "rhai")? {
         scripts.push((
             p.file_stem().unwrap().to_string_lossy().to_string(),
             read(p.clone())?,
         ));
     }
+    let mut levels = Vec::new();
+    for p in read_dir_ext("levels", "ron")? {
+        levels.push(read(p)?);
+    }
+    let mut worlds = Vec::new();
+    if dir.join("worlds").is_dir() {
+        for p in read_dir_ext("worlds", "ron")? {
+            worlds.push(read(p)?);
+        }
+    }
     build(
         &read(dir.join("feel.ron"))?,
         &read(dir.join("entities.ron"))?,
-        &read(dir.join("levels").join(format!("{LEVEL_ID}.ron")))?,
+        &levels,
+        &worlds,
         &scripts,
     )
 }
@@ -2596,10 +2689,10 @@ impl GamepadInput {
     }
 }
 
-const HUD_LIGHT: Color = Color::new(0.99, 0.98, 0.89, 1.0);
-const HUD_SHADOW: Color = Color::new(0.14, 0.19, 0.16, 1.0);
+pub(crate) const HUD_LIGHT: Color = Color::new(0.99, 0.98, 0.89, 1.0);
+pub(crate) const HUD_SHADOW: Color = Color::new(0.14, 0.19, 0.16, 1.0);
 
-fn draw_hud_text(text: &str, x: f32, y: f32, size: f32) {
+pub(crate) fn draw_hud_text(text: &str, x: f32, y: f32, size: f32) {
     draw_text(text, x + 1.0, y + 1.0, size, HUD_SHADOW);
     draw_text(text, x, y, size, HUD_LIGHT);
 }
@@ -3079,6 +3172,55 @@ fn draw_world(
                         draw_tile(art, 1, 3, x, y);
                     }
                 }
+                Tile::SecretGoal => {
+                    let top_of_shrine = game.level.tile(c, r - 1) != Tile::SecretGoal;
+                    let bottom_of_shrine = game.level.tile(c, r + 1) != Tile::SecretGoal;
+                    let tx = if top_of_shrine {
+                        2
+                    } else if bottom_of_shrine {
+                        0
+                    } else {
+                        1
+                    };
+                    let sway =
+                        if top_of_shrine && game.state.won_exit.as_deref() == Some(EXIT_SECRET) {
+                            level_clear_fx.bell_sway_x()
+                        } else {
+                            0.0
+                        };
+                    draw_texture_ex(
+                        &art.overworld,
+                        x + sway,
+                        y,
+                        WHITE,
+                        DrawTextureParams {
+                            source: Some(Rect::new(
+                                tx as f32 * TILE_PX as f32,
+                                3.0 * TILE_PX as f32,
+                                TILE_PX as f32,
+                                TILE_PX as f32,
+                            )),
+                            ..Default::default()
+                        },
+                    );
+                    if top_of_shrine && sparkle_on {
+                        draw_texture_ex(
+                            &art.overworld,
+                            x,
+                            y - 4.0,
+                            WHITE,
+                            DrawTextureParams {
+                                source: Some(Rect::new(
+                                    3.0 * TILE_PX as f32,
+                                    3.0 * TILE_PX as f32,
+                                    TILE_PX as f32,
+                                    TILE_PX as f32,
+                                )),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
                 Tile::Empty => {}
             }
         }
@@ -3144,20 +3286,178 @@ fn window_conf() -> Conf {
     }
 }
 
+enum ScreenMode {
+    Overworld,
+    Level { level_id: String },
+}
+
+enum PendingTransition {
+    EnterLevel(String),
+    ReturnToMap,
+    WarpWorld {
+        target_world: String,
+        target_node: String,
+    },
+}
+
+struct FadeTransition {
+    phase_out: bool,
+    ticks: u8,
+    duration: u8,
+    pending: Option<PendingTransition>,
+}
+
+impl FadeTransition {
+    fn new() -> Self {
+        Self {
+            phase_out: false,
+            ticks: 0,
+            duration: 14,
+            pending: None,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.pending.is_some() || self.ticks > 0
+    }
+
+    fn start(&mut self, action: PendingTransition) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.phase_out = true;
+        self.ticks = 0;
+        self.pending = Some(action);
+    }
+
+    /// Advance one 60 Hz frame. Returns the pending transition at the midpoint peak of black.
+    fn step(&mut self) -> Option<PendingTransition> {
+        if self.pending.is_some() && self.phase_out {
+            self.ticks += 1;
+            if self.ticks >= self.duration {
+                self.phase_out = false;
+                return self.pending.take();
+            }
+        } else if self.ticks > 0 {
+            self.ticks = self.ticks.saturating_sub(1);
+        }
+        None
+    }
+
+    fn alpha(&self) -> f32 {
+        (self.ticks as f32 / self.duration as f32).clamp(0.0, 1.0)
+    }
+}
+
+#[derive(Default)]
+struct CliOptions {
+    start_level: Option<String>,
+    unlock_all: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_cli_options() -> CliOptions {
+    let mut opt = CliOptions::default();
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--level" => {
+                opt.start_level = it.next();
+            }
+            "--unlock-all" => {
+                opt.unlock_all = true;
+            }
+            _ => {}
+        }
+    }
+    opt
+}
+
+#[cfg(target_arch = "wasm32")]
+fn parse_cli_options() -> CliOptions {
+    CliOptions::default()
+}
+
+fn confirm_key_pressed(pad_buttons: Buttons, prev_pad_buttons: Buttons, pad_start: bool) -> bool {
+    let kb = is_key_pressed(KeyCode::Z)
+        || is_key_pressed(KeyCode::Space)
+        || is_key_pressed(KeyCode::Enter)
+        || is_key_pressed(KeyCode::K);
+    let pad_jump_edge = pad_buttons.has(Buttons::JUMP) && !prev_pad_buttons.has(Buttons::JUMP);
+    kb || pad_jump_edge || pad_start
+}
+
+fn play_sfx(sfx: Option<&Sound>, muted: bool, volume: f32) {
+    if !muted && let Some(sound) = sfx {
+        play_sound(
+            sound,
+            PlaySoundParams {
+                looped: false,
+                volume,
+            },
+        );
+    }
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
+    let cli = parse_cli_options();
     let mut loaded = load_from_disk().unwrap_or_else(|_| load_embedded());
     let mut art = Art::load();
-    let new_game = |l: &Loaded| Game::new(l.level.clone(), l.feel.clone(), 0, &l.scripts);
-    let mut game = new_game(&loaded);
+    let mut world_caches = build_world_caches(&loaded.worlds);
+
+    let start_world_id = loaded.default_world_id();
+    let start_world = loaded
+        .world(&start_world_id)
+        .expect("at least one world map exists");
+    let mut progress = WorldProgress::new(&start_world.id, &start_world.start_node);
+    progress.unlock_all = cli.unlock_all;
+    progress.seed_initial_reveals(&loaded.worlds);
+
+    let mut overworld_state = OverworldState::new(&start_world, &start_world.start_node);
+    let mut overworld_fx = OverworldFx::new();
+    let mut pause_menu = PauseMenu::new();
+    let mut fade = FadeTransition::new();
+
+    let make_game = |l: &Loaded, level_id: &str| {
+        let level = l
+            .level(level_id)
+            .or_else(|| l.levels.values().next().cloned())
+            .expect("at least one level exists");
+        Game::new(level, l.feel.clone(), 0, &l.scripts)
+    };
+
+    let (mut mode, initial_level_id) = if let Some(lvl_id) = cli.start_level
+        && loaded.levels.contains_key(&lvl_id)
+    {
+        (
+            ScreenMode::Level {
+                level_id: lvl_id.clone(),
+            },
+            lvl_id,
+        )
+    } else {
+        let fallback = loaded
+            .levels
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "meadow-1".to_string());
+        (ScreenMode::Overworld, fallback)
+    };
+
+    let mut game = make_game(&loaded, &initial_level_id);
+    let mut level_clear_recorded = false;
     let mut music = MusicPlayer::new();
     let mut gamepad = GamepadInput::new();
+    let mut prev_pad_buttons = Buttons::NONE;
     let mut sprint_fx = SprintFx::new();
     let mut defeat_fx = DefeatFx::new();
     defeat_fx.sync(&game);
     let mut coin_fx = CoinFx::new(&game);
     let mut player_death_fx = PlayerDeathFx::new(&game);
     let mut level_clear_fx = LevelClearFx::new(&game);
+
     let release_sfx = load_sound_from_bytes(&synthesize_release_sfx_wav())
         .await
         .ok();
@@ -3176,8 +3476,26 @@ async fn main() {
     let goal_bell_sfx = load_sound_from_bytes(&synthesize_goal_bell_sfx_wav())
         .await
         .ok();
+    let secret_shrine_sfx = load_sound_from_bytes(&synthesize_secret_shrine_sfx_wav())
+        .await
+        .ok();
     let coin_sfx = load_sound_from_bytes(&synthesize_coin_sfx_wav()).await.ok();
     let moon_coin_sfx = load_sound_from_bytes(&synthesize_moon_coin_sfx_wav())
+        .await
+        .ok();
+    let map_step_sfx = load_sound_from_bytes(&synthesize_map_step_sfx_wav())
+        .await
+        .ok();
+    let map_enter_sfx = load_sound_from_bytes(&synthesize_map_enter_sfx_wav())
+        .await
+        .ok();
+    let map_reveal_sfx = load_sound_from_bytes(&synthesize_map_reveal_sfx_wav())
+        .await
+        .ok();
+    let map_locked_sfx = load_sound_from_bytes(&synthesize_map_locked_sfx_wav())
+        .await
+        .ok();
+    let map_warp_sfx = load_sound_from_bytes(&synthesize_map_warp_sfx_wav())
         .await
         .ok();
     let mut knock_sfx = Vec::with_capacity(KNOCK_COMBO_FREQS.len());
@@ -3188,10 +3506,16 @@ async fn main() {
                 .ok(),
         );
     }
+
     let mut recording: Vec<Buttons> = Vec::new();
     let mut message = String::new();
     let mut message_until = 0.0;
-    if let Err(e) = music.set_track(loaded.level.music.as_deref(), false).await {
+
+    let initial_track: Option<String> = match &mode {
+        ScreenMode::Overworld => start_world.music.clone(),
+        ScreenMode::Level { .. } => game.level.music.clone(),
+    };
+    if let Err(e) = music.set_track(initial_track.as_deref(), false).await {
         message = format!("music failed: {e}");
         message_until = get_time() + 4.0;
     }
@@ -3213,19 +3537,11 @@ async fn main() {
             message = notice;
             message_until = now + 2.5;
         }
-        let restart_pressed = is_key_pressed(KeyCode::R)
-            || pad.select_pressed
-            || (pad.start_pressed && game.state.status != Status::Playing);
-        if restart_pressed {
-            game = new_game(&loaded);
-            sprint_fx.reset();
-            defeat_fx.reset(&game);
-            coin_fx.reset(&game);
-            player_death_fx.reset(&game);
-            level_clear_fx.reset(&game);
-            recording.clear();
-            let _ = music.set_track(loaded.level.music.as_deref(), false).await;
-        }
+        let confirm_edge = confirm_key_pressed(pad.buttons, prev_pad_buttons, pad.start_pressed);
+        let pad_up_edge = pad.buttons.has(Buttons::UP) && !prev_pad_buttons.has(Buttons::UP);
+        let pad_down_edge = pad.buttons.has(Buttons::DOWN) && !prev_pad_buttons.has(Buttons::DOWN);
+        prev_pad_buttons = pad.buttons;
+
         if is_key_pressed(KeyCode::M) {
             message = if music.toggle_mute() {
                 "music muted".into()
@@ -3234,177 +3550,436 @@ async fn main() {
             };
             message_until = now + 2.0;
         }
+
         if is_key_pressed(KeyCode::F2) {
             match load_from_disk() {
                 Ok(l) => {
                     loaded = l;
                     art = Art::load();
-                    game = new_game(&loaded);
-                    sprint_fx.reset();
-                    defeat_fx.reset(&game);
-                    coin_fx.reset(&game);
-                    player_death_fx.reset(&game);
-                    level_clear_fx.reset(&game);
-                    recording.clear();
-                    message = match music.set_track(loaded.level.music.as_deref(), true).await {
-                        Ok(()) => "content reloaded".into(),
-                        Err(e) => format!("reloaded (music failed: {e})"),
-                    };
+                    world_caches = build_world_caches(&loaded.worlds);
+                    progress.seed_initial_reveals(&loaded.worlds);
+                    match &mode {
+                        ScreenMode::Overworld => {
+                            let wid = if loaded.worlds.contains_key(&overworld_state.world_id) {
+                                overworld_state.world_id.clone()
+                            } else {
+                                loaded.default_world_id()
+                            };
+                            if let Some(w) = loaded.world(&wid) {
+                                let node = if w.node(&overworld_state.current_node).is_some() {
+                                    overworld_state.current_node.clone()
+                                } else {
+                                    w.start_node.clone()
+                                };
+                                overworld_state = OverworldState::new(&w, &node);
+                                overworld_state.queue_new_reveals(&w, &mut progress);
+                                message = match music.set_track(w.music.as_deref(), true).await {
+                                    Ok(()) => "content reloaded".into(),
+                                    Err(e) => format!("reloaded (music failed: {e})"),
+                                };
+                            }
+                        }
+                        ScreenMode::Level { level_id } => {
+                            game = make_game(&loaded, level_id);
+                            level_clear_recorded = false;
+                            pause_menu.close();
+                            sprint_fx.reset();
+                            defeat_fx.reset(&game);
+                            coin_fx.reset(&game);
+                            player_death_fx.reset(&game);
+                            level_clear_fx.reset(&game);
+                            recording.clear();
+                            message = match music.set_track(game.level.music.as_deref(), true).await
+                            {
+                                Ok(()) => "content reloaded".into(),
+                                Err(e) => format!("reloaded (music failed: {e})"),
+                            };
+                        }
+                    }
                 }
                 Err(e) => message = format!("reload failed: {e}"),
             }
             message_until = now + 4.0;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if is_key_pressed(KeyCode::F5) {
-            message = save_replay(&recording);
-            message_until = now + 4.0;
+
+        // Per-mode immediate actions (pause, restart, level-clear return, F5 replay save)
+        match &mode {
+            ScreenMode::Overworld => {}
+            ScreenMode::Level { level_id } => {
+                let level_id = level_id.clone();
+                #[cfg(not(target_arch = "wasm32"))]
+                if is_key_pressed(KeyCode::F5) {
+                    message = save_replay(&level_id, &recording);
+                    message_until = now + 4.0;
+                }
+
+                // Pause toggle (Esc or Start while playing)
+                if !fade.is_active()
+                    && game.state.status == Status::Playing
+                    && (is_key_pressed(KeyCode::Escape) || pad.start_pressed)
+                {
+                    if pause_menu.open {
+                        pause_menu.close();
+                    } else {
+                        pause_menu.open_menu();
+                    }
+                } else if pause_menu.open && !fade.is_active() {
+                    if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) || pad_up_edge {
+                        pause_menu.move_cursor(-1);
+                        play_sfx(map_step_sfx.as_ref(), music.muted, MAP_SFX_VOLUME * 0.7);
+                    } else if is_key_pressed(KeyCode::Down)
+                        || is_key_pressed(KeyCode::S)
+                        || pad_down_edge
+                    {
+                        pause_menu.move_cursor(1);
+                        play_sfx(map_step_sfx.as_ref(), music.muted, MAP_SFX_VOLUME * 0.7);
+                    } else if confirm_edge {
+                        match pause_menu.current_choice() {
+                            PauseChoice::Resume => pause_menu.close(),
+                            PauseChoice::Restart => {
+                                pause_menu.close();
+                                game = make_game(&loaded, &level_id);
+                                level_clear_recorded = false;
+                                sprint_fx.reset();
+                                defeat_fx.reset(&game);
+                                coin_fx.reset(&game);
+                                player_death_fx.reset(&game);
+                                level_clear_fx.reset(&game);
+                                recording.clear();
+                                let _ = music.set_track(game.level.music.as_deref(), false).await;
+                            }
+                            PauseChoice::WorldMap => {
+                                pause_menu.close();
+                                play_sfx(map_step_sfx.as_ref(), music.muted, MAP_SFX_VOLUME);
+                                fade.start(PendingTransition::ReturnToMap);
+                            }
+                        }
+                    }
+                } else if !fade.is_active() {
+                    // Instant retry on R / Select (or Start while dead).
+                    let restart_pressed = is_key_pressed(KeyCode::R)
+                        || pad.select_pressed
+                        || (pad.start_pressed && game.state.status == Status::Dead);
+                    if restart_pressed {
+                        game = make_game(&loaded, &level_id);
+                        level_clear_recorded = false;
+                        sprint_fx.reset();
+                        defeat_fx.reset(&game);
+                        coin_fx.reset(&game);
+                        player_death_fx.reset(&game);
+                        level_clear_fx.reset(&game);
+                        recording.clear();
+                        let _ = music.set_track(game.level.music.as_deref(), false).await;
+                    } else if (game.state.status == Status::Dead && is_key_pressed(KeyCode::Escape))
+                        || (game.state.status == Status::Won
+                            && level_clear_fx.ticks >= 55
+                            && (confirm_edge || is_key_pressed(KeyCode::Escape)))
+                    {
+                        fade.start(PendingTransition::ReturnToMap);
+                    }
+                }
+            }
         }
 
         // Fixed 60 Hz simulation, decoupled from the display rate.
+        let mut pending_map_confirm = matches!(mode, ScreenMode::Overworld) && confirm_edge;
         acc = (acc + get_frame_time() as f64).min(dt * 5.0);
         while acc >= dt {
-            let b = read_buttons().with(pad.buttons);
-            if game.state.status == Status::Playing {
-                game.step(b, &loaded.scripts);
-                sprint_fx.step(&game);
-                if let Some(kind) = defeat_fx.step(&game)
-                    && !music.muted
-                {
-                    let (sound, volume) = match kind {
-                        DefeatSfx::Release => (release_sfx.as_ref(), RELEASE_SFX_VOLUME),
-                        DefeatSfx::Compact => (compact_sfx.as_ref(), DEFEAT_SFX_VOLUME),
-                        DefeatSfx::Stomp => (stomp_sfx.as_ref(), DEFEAT_SFX_VOLUME),
-                        DefeatSfx::Knock(idx) => (
-                            knock_sfx.get(idx).and_then(|s| s.as_ref()),
-                            DEFEAT_SFX_VOLUME,
-                        ),
-                    };
-                    if let Some(sfx) = sound {
-                        play_sound(
-                            sfx,
-                            PlaySoundParams {
-                                looped: false,
-                                volume,
-                            },
-                        );
+            if let Some(transition) = fade.step() {
+                match transition {
+                    PendingTransition::EnterLevel(level_id) => {
+                        game = make_game(&loaded, &level_id);
+                        level_clear_recorded = false;
+                        pause_menu.close();
+                        sprint_fx.reset();
+                        defeat_fx.reset(&game);
+                        coin_fx.reset(&game);
+                        player_death_fx.reset(&game);
+                        level_clear_fx.reset(&game);
+                        recording.clear();
+                        mode = ScreenMode::Level { level_id };
+                        let _ = music.set_track(game.level.music.as_deref(), false).await;
+                    }
+                    PendingTransition::ReturnToMap => {
+                        pause_menu.close();
+                        mode = ScreenMode::Overworld;
+                        let wid = if loaded.worlds.contains_key(&overworld_state.world_id) {
+                            overworld_state.world_id.clone()
+                        } else {
+                            loaded.default_world_id()
+                        };
+                        if let Some(w) = loaded.world(&wid) {
+                            overworld_state.queue_new_reveals(&w, &mut progress);
+                            let _ = music.set_track(w.music.as_deref(), false).await;
+                        }
+                    }
+                    PendingTransition::WarpWorld {
+                        target_world,
+                        target_node,
+                    } => {
+                        if let Some(w) = loaded.world(&target_world) {
+                            progress.current_world = target_world.clone();
+                            progress.current_node = target_node.clone();
+                            overworld_state = OverworldState::new(&w, &target_node);
+                            overworld_state.queue_new_reveals(&w, &mut progress);
+                            overworld_fx.show_world_banner();
+                            overworld_fx.show_notice(w.name.clone(), 95);
+                            let _ = music.set_track(w.music.as_deref(), false).await;
+                        }
                     }
                 }
-                recording.push(b);
             }
-            if let Some(csfx) = coin_fx.step(&game)
-                && !music.muted
-            {
-                let (sound, volume) = match csfx {
-                    CoinSfx::Coin => (coin_sfx.as_ref(), COIN_SFX_VOLUME),
-                    CoinSfx::MoonCoin => (moon_coin_sfx.as_ref(), MOON_COIN_SFX_VOLUME),
-                };
-                if let Some(sfx) = sound {
-                    play_sound(
-                        sfx,
-                        PlaySoundParams {
-                            looped: false,
-                            volume,
-                        },
-                    );
+
+            match &mode {
+                ScreenMode::Overworld => {
+                    if let Some(w) = loaded.world(&overworld_state.world_id) {
+                        let dir = if fade.is_active() {
+                            None
+                        } else {
+                            read_map_dir(pad.buttons)
+                        };
+                        let confirm = if fade.is_active() {
+                            false
+                        } else {
+                            std::mem::take(&mut pending_map_confirm)
+                        };
+                        let events = overworld_state.step(&w, &mut progress, dir, confirm);
+                        for ev in events {
+                            match ev {
+                                OverworldEvent::StartedWalk => {
+                                    play_sfx(map_step_sfx.as_ref(), music.muted, MAP_SFX_VOLUME);
+                                }
+                                OverworldEvent::ArrivedNode(_) => {}
+                                OverworldEvent::GateLocked { required, have, .. } => {
+                                    play_sfx(map_locked_sfx.as_ref(), music.muted, MAP_SFX_VOLUME);
+                                    overworld_fx.show_notice(
+                                        format!("Need {required} Moon Coins ({have}/{required})"),
+                                        120,
+                                    );
+                                }
+                                OverworldEvent::RevealStarted(_) => {
+                                    play_sfx(
+                                        map_reveal_sfx.as_ref(),
+                                        music.muted,
+                                        MAP_SFX_VOLUME * 1.15,
+                                    );
+                                }
+                                OverworldEvent::RevealFinished(edge_id) => {
+                                    if let Some(edge) = w.edges.iter().find(|e| e.id == edge_id) {
+                                        let dest = if edge.from == overworld_state.current_node {
+                                            &edge.to
+                                        } else {
+                                            &edge.from
+                                        };
+                                        if let Some(n) = w.node(dest) {
+                                            let (px, py) = n.center_px();
+                                            let lunar = matches!(
+                                                edge.unlock,
+                                                superluna_core::UnlockCondition::MoonCoins(_)
+                                            );
+                                            overworld_fx.spawn_burst(px as f32, py as f32, lunar);
+                                        }
+                                    }
+                                }
+                                OverworldEvent::EnterLevel(level_id) => {
+                                    play_sfx(
+                                        map_enter_sfx.as_ref(),
+                                        music.muted,
+                                        MAP_SFX_VOLUME * 1.15,
+                                    );
+                                    fade.start(PendingTransition::EnterLevel(level_id));
+                                }
+                                OverworldEvent::Warp {
+                                    target_world,
+                                    target_node,
+                                } => {
+                                    play_sfx(
+                                        map_warp_sfx.as_ref(),
+                                        music.muted,
+                                        MAP_SFX_VOLUME * 1.2,
+                                    );
+                                    let (px, py) = (
+                                        overworld_state.pos_x as f32 / SUB as f32,
+                                        overworld_state.pos_y as f32 / SUB as f32,
+                                    );
+                                    overworld_fx.spawn_burst(px, py, true);
+                                    fade.start(PendingTransition::WarpWorld {
+                                        target_world,
+                                        target_node,
+                                    });
+                                }
+                            }
+                        }
+                        overworld_fx.step(&overworld_state);
+                    }
                 }
-            }
-            if let Some(death_sfx) = player_death_fx.step(&game)
-                && !music.muted
-            {
-                let sound = match death_sfx {
-                    PlayerDeathSfx::Hit => player_hit_sfx.as_ref(),
-                    PlayerDeathSfx::Pit => pit_fall_sfx.as_ref(),
-                };
-                if let Some(sfx) = sound {
-                    play_sound(
-                        sfx,
-                        PlaySoundParams {
-                            looped: false,
-                            volume: PLAYER_DEATH_SFX_VOLUME,
-                        },
-                    );
-                }
-            }
-            if level_clear_fx.step(&game) {
-                music.stop();
-                if !music.muted
-                    && let Some(sfx) = goal_bell_sfx.as_ref()
-                {
-                    play_sound(
-                        sfx,
-                        PlaySoundParams {
-                            looped: false,
-                            volume: GOAL_BELL_SFX_VOLUME,
-                        },
-                    );
+                ScreenMode::Level { level_id } => {
+                    if !pause_menu.open && !fade.is_active() {
+                        let b = read_buttons().with(pad.buttons);
+                        if game.state.status == Status::Playing {
+                            game.step(b, &loaded.scripts);
+                            sprint_fx.step(&game);
+                            if let Some(kind) = defeat_fx.step(&game) {
+                                let (sound, volume) = match kind {
+                                    DefeatSfx::Release => {
+                                        (release_sfx.as_ref(), RELEASE_SFX_VOLUME)
+                                    }
+                                    DefeatSfx::Compact => (compact_sfx.as_ref(), DEFEAT_SFX_VOLUME),
+                                    DefeatSfx::Stomp => (stomp_sfx.as_ref(), DEFEAT_SFX_VOLUME),
+                                    DefeatSfx::Knock(idx) => (
+                                        knock_sfx.get(idx).and_then(|s| s.as_ref()),
+                                        DEFEAT_SFX_VOLUME,
+                                    ),
+                                };
+                                play_sfx(sound, music.muted, volume);
+                            }
+                            recording.push(b);
+                        }
+                        if let Some(csfx) = coin_fx.step(&game) {
+                            let (sound, volume) = match csfx {
+                                CoinSfx::Coin => (coin_sfx.as_ref(), COIN_SFX_VOLUME),
+                                CoinSfx::MoonCoin => (moon_coin_sfx.as_ref(), MOON_COIN_SFX_VOLUME),
+                            };
+                            play_sfx(sound, music.muted, volume);
+                        }
+                        if let Some(death_sfx) = player_death_fx.step(&game) {
+                            let sound = match death_sfx {
+                                PlayerDeathSfx::Hit => player_hit_sfx.as_ref(),
+                                PlayerDeathSfx::Pit => pit_fall_sfx.as_ref(),
+                            };
+                            play_sfx(sound, music.muted, PLAYER_DEATH_SFX_VOLUME);
+                        }
+                        if level_clear_fx.step(&game) {
+                            music.stop();
+                            let is_secret = game.state.won_exit.as_deref() == Some(EXIT_SECRET);
+                            if is_secret {
+                                play_sfx(
+                                    secret_shrine_sfx.as_ref(),
+                                    music.muted,
+                                    SECRET_SHRINE_SFX_VOLUME,
+                                );
+                            } else {
+                                play_sfx(goal_bell_sfx.as_ref(), music.muted, GOAL_BELL_SFX_VOLUME);
+                            }
+                            if !level_clear_recorded {
+                                let exit = game.state.won_exit.as_deref().unwrap_or(EXIT_NORMAL);
+                                let slots = game.collected_moon_coin_slots();
+                                progress.record_level_clear(level_id, exit, &slots);
+                                level_clear_recorded = true;
+                            }
+                        }
+                    }
                 }
             }
             acc -= dt;
         }
 
         set_camera(&cam);
-        draw_world(
-            &game,
-            &art,
-            &sprint_fx,
-            &defeat_fx,
-            &coin_fx,
-            &player_death_fx,
-            &level_clear_fx,
-        );
-        let secs = game.state.frame as f32 / superluna_core::FPS as f32;
-        draw_hud_text(&format!("{secs:5.1}s"), 4.0, 12.0, 16.0);
-        draw_coin_hud(&game, &art);
         let has_pad = gamepad.has_connected();
-        match game.state.status {
-            Status::Won => {
-                let alpha = level_clear_fx.banner_alpha();
-                if alpha > 0.01 {
-                    draw_rectangle(
-                        18.0,
-                        72.0,
-                        SCREEN_W as f32 - 36.0,
-                        46.0,
-                        Color::new(0.11, 0.16, 0.22, 0.72 * alpha),
+        match &mode {
+            ScreenMode::Overworld => {
+                if let Some(w) = loaded.world(&overworld_state.world_id) {
+                    draw_overworld(
+                        &w,
+                        world_caches.get(&overworld_state.world_id),
+                        &overworld_state,
+                        &progress,
+                        &loaded.levels,
+                        &art,
+                        &overworld_fx,
+                        has_pad,
                     );
-                    draw_rectangle_lines(
-                        18.0,
-                        72.0,
-                        SCREEN_W as f32 - 36.0,
-                        46.0,
-                        1.0,
-                        Color::new(1.0, 0.90, 0.48, 0.85 * alpha),
-                    );
-                    let title = format!("STAGE CLEAR!  {secs:.1}s");
-                    let prompt = if has_pad {
-                        "Press Start or R to play again"
-                    } else {
-                        "Press R to play again"
-                    };
-                    let light = Color::new(HUD_LIGHT.r, HUD_LIGHT.g, HUD_LIGHT.b, alpha);
-                    let shadow = Color::new(HUD_SHADOW.r, HUD_SHADOW.g, HUD_SHADOW.b, alpha);
-                    draw_text(&title, 33.0, 93.0, 18.0, shadow);
-                    draw_text(&title, 32.0, 92.0, 18.0, light);
-                    draw_text(prompt, 33.0, 109.0, 13.0, shadow);
-                    draw_text(prompt, 32.0, 108.0, 13.0, light);
                 }
             }
-            Status::Dead => {
-                let b = if has_pad {
-                    "Ouch.  Start / R to retry"
-                } else {
-                    "Ouch.  R to retry"
-                };
-                draw_hud_text(b, 40.0, 100.0, 20.0);
+            ScreenMode::Level { .. } => {
+                draw_world(
+                    &game,
+                    &art,
+                    &sprint_fx,
+                    &defeat_fx,
+                    &coin_fx,
+                    &player_death_fx,
+                    &level_clear_fx,
+                );
+                let secs = game.state.frame as f32 / superluna_core::FPS as f32;
+                draw_hud_text(&format!("{secs:5.1}s"), 4.0, 12.0, 16.0);
+                draw_coin_hud(&game, &art);
+                match game.state.status {
+                    Status::Won => {
+                        let alpha = level_clear_fx.banner_alpha();
+                        if alpha > 0.01 {
+                            let is_secret = game.state.won_exit.as_deref() == Some(EXIT_SECRET);
+                            let border = if is_secret {
+                                Color::new(0.80, 0.72, 1.0, 0.90 * alpha)
+                            } else {
+                                Color::new(1.0, 0.90, 0.48, 0.85 * alpha)
+                            };
+                            draw_rectangle(
+                                14.0,
+                                68.0,
+                                SCREEN_W as f32 - 28.0,
+                                52.0,
+                                Color::new(0.11, 0.15, 0.22, 0.78 * alpha),
+                            );
+                            draw_rectangle_lines(
+                                14.0,
+                                68.0,
+                                SCREEN_W as f32 - 28.0,
+                                52.0,
+                                1.0,
+                                border,
+                            );
+                            let title = if is_secret {
+                                format!("SECRET EXIT!  {secs:.1}s")
+                            } else {
+                                format!("STAGE CLEAR!  {secs:.1}s")
+                            };
+                            let prompt = if has_pad {
+                                "A / Start: Map   Select: Replay"
+                            } else {
+                                "Z / Enter: Map   R: Replay"
+                            };
+                            let light = Color::new(HUD_LIGHT.r, HUD_LIGHT.g, HUD_LIGHT.b, alpha);
+                            let shadow =
+                                Color::new(HUD_SHADOW.r, HUD_SHADOW.g, HUD_SHADOW.b, alpha);
+                            draw_text(&title, 25.0, 91.0, 18.0, shadow);
+                            draw_text(&title, 24.0, 90.0, 18.0, light);
+                            draw_text(prompt, 25.0, 109.0, 13.0, shadow);
+                            draw_text(prompt, 24.0, 108.0, 13.0, light);
+                        }
+                    }
+                    Status::Dead => {
+                        let b = if has_pad {
+                            "Ouch.  Start / R to retry"
+                        } else {
+                            "Ouch.  R retry  |  Esc map"
+                        };
+                        draw_hud_text(b, 26.0, 100.0, 18.0);
+                    }
+                    Status::Playing => {}
+                }
+                if pause_menu.open {
+                    draw_pause_menu(&pause_menu, &game.level.name);
+                }
+                if let Some(err) = game.state.script_errors.last() {
+                    draw_text(err, 4.0, 26.0, 12.0, RED);
+                }
             }
-            Status::Playing => {}
         }
+
         if now < message_until {
             draw_hud_text(&message, 4.0, SCREEN_H as f32 - 6.0, 14.0);
         }
-        if let Some(err) = game.state.script_errors.last() {
-            draw_text(err, 4.0, 26.0, 12.0, RED);
+
+        let fade_a = fade.alpha();
+        if fade_a > 0.01 {
+            draw_rectangle(
+                0.0,
+                0.0,
+                SCREEN_W as f32,
+                SCREEN_H as f32,
+                Color::new(0.05, 0.06, 0.11, fade_a),
+            );
         }
 
         // Scale the low-resolution image up by the largest whole number that fits.
@@ -3429,9 +4004,9 @@ async fn main() {
 }
 
 /// Save this attempt's inputs. Turn them into a checked replay with
-/// `superluna-cli record meadow-1 "$(cat meadow-1.local.inputs)" --out FILE`.
+/// `superluna-cli record <level> "$(cat <level>.local.inputs)" --out FILE`.
 #[cfg(not(target_arch = "wasm32"))]
-fn save_replay(inputs: &[Buttons]) -> String {
+fn save_replay(level_id: &str, inputs: &[Buttons]) -> String {
     let mut tokens = Vec::new();
     let mut i = 0;
     while i < inputs.len() {
@@ -3440,7 +4015,7 @@ fn save_replay(inputs: &[Buttons]) -> String {
         tokens.push(format!("{n}*{b}"));
         i += n;
     }
-    let path = format!("{LEVEL_ID}.local.inputs");
+    let path = format!("{level_id}.local.inputs");
     let body = format!("{}\n", tokens.join(" "));
     match std::fs::write(&path, body) {
         Ok(()) => format!("saved inputs to {path}"),
@@ -3961,5 +4536,40 @@ mod tests {
             vec![DefeatSfx::Knock(0), DefeatSfx::Knock(1)],
             "butt-sliding through two enemies should trigger ascending knock combo chimes"
         );
+    }
+
+    #[test]
+    fn embedded_worlds_levels_pause_menu_and_map_sfx_are_valid() {
+        let loaded = load_embedded();
+        assert_eq!(loaded.worlds.len(), 2);
+        assert_eq!(loaded.levels.len(), 4);
+        assert!(loaded.world("sunlit-meadow").is_some());
+        assert!(loaded.world("moonlit-ridge").is_some());
+
+        let mut menu = PauseMenu::new();
+        assert!(!menu.open);
+        menu.open_menu();
+        assert_eq!(menu.current_choice(), PauseChoice::Resume);
+        menu.move_cursor(1);
+        assert_eq!(menu.current_choice(), PauseChoice::Restart);
+        menu.move_cursor(1);
+        assert_eq!(menu.current_choice(), PauseChoice::WorldMap);
+        menu.move_cursor(1);
+        assert_eq!(menu.current_choice(), PauseChoice::Resume);
+        menu.move_cursor(-1);
+        assert_eq!(menu.current_choice(), PauseChoice::WorldMap);
+
+        for wav in [
+            synthesize_map_step_sfx_wav(),
+            synthesize_map_enter_sfx_wav(),
+            synthesize_map_reveal_sfx_wav(),
+            synthesize_map_locked_sfx_wav(),
+            synthesize_map_warp_sfx_wav(),
+            synthesize_secret_shrine_sfx_wav(),
+        ] {
+            assert_eq!(&wav[0..4], b"RIFF");
+            assert_eq!(&wav[8..12], b"WAVE");
+            assert!(wav.len() > 200);
+        }
     }
 }

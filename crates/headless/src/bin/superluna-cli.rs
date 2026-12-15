@@ -97,6 +97,15 @@ fn run() -> Result<bool, String> {
         }
         ("check", []) => {
             let mut all_ok = true;
+            for (id, world) in &content.worlds {
+                println!(
+                    "ok   world {id}: {} nodes, {} edges ({}x{})",
+                    world.nodes.len(),
+                    world.edges.len(),
+                    world.width,
+                    world.height
+                );
+            }
             for id in content.levels.keys() {
                 let path = content.replay_path(id);
                 let result = std::fs::read_to_string(&path)

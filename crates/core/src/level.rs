@@ -59,6 +59,11 @@ impl SlopeKind {
     }
 }
 
+/// Canonical exit identifier for standard goal tiles (`G`).
+pub const EXIT_NORMAL: &str = "normal";
+/// Canonical exit identifier for secret goal tiles (`S`).
+pub const EXIT_SECRET: &str = "secret";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tile {
     Empty,
@@ -67,8 +72,10 @@ pub enum Tile {
     Platform,
     /// Solid terrain tile with a sloped top surface.
     Slope(SlopeKind),
-    /// Touching it completes the level.
+    /// Touching it completes the level via the normal exit (`"normal"`).
     Goal,
+    /// Touching it completes the level via the secret exit (`"secret"`).
+    SecretGoal,
 }
 
 /// How an entity kind behaves. Loaded from `content/entities.ron`.
@@ -398,6 +405,7 @@ impl Level {
                     '/' => Tile::Slope(SlopeKind::SteepUp),
                     '\\' => Tile::Slope(SlopeKind::SteepDown),
                     'G' => Tile::Goal,
+                    'S' => Tile::SecretGoal,
                     'P' => {
                         if player_start.replace((col, row)).is_some() {
                             return Err(ParseError(format!("{}: more than one 'P'", file.id)));
@@ -626,7 +634,7 @@ impl Level {
             Tile::Solid => f(FloorSurface::Flat { solid: true }),
             Tile::Platform => f(FloorSurface::Flat { solid: false }),
             Tile::Slope(kind) => f(FloorSurface::Slope { kind, solid: true }),
-            Tile::Empty | Tile::Goal => {}
+            Tile::Empty | Tile::Goal | Tile::SecretGoal => {}
         }
         let flag = self.semisolid_flag(col, row);
         if (flag & SS_FLAT_TOP) != 0 {
@@ -731,6 +739,33 @@ impl Level {
 
     pub fn height_px(&self) -> i32 {
         self.height * TILE_PX
+    }
+
+    /// Whether the level contains a normal goal tile (`G`).
+    pub fn has_normal_exit(&self) -> bool {
+        self.tiles.contains(&Tile::Goal)
+    }
+
+    /// Whether the level contains a secret goal tile (`S`).
+    pub fn has_secret_exit(&self) -> bool {
+        self.tiles.contains(&Tile::SecretGoal)
+    }
+
+    /// Indices into [`Self::coins`] of every Moon Coin in deterministic level order.
+    pub fn moon_coin_indices(&self) -> Vec<usize> {
+        self.coins
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| (c.kind == CoinKind::MoonCoin).then_some(i))
+            .collect()
+    }
+
+    /// Number of Moon Coins placed in this level.
+    pub fn moon_coin_count(&self) -> usize {
+        self.coins
+            .iter()
+            .filter(|c| c.kind == CoinKind::MoonCoin)
+            .count()
     }
 }
 

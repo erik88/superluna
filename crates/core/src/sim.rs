@@ -1,5 +1,6 @@
 use crate::{
-    Buttons, CoinKind, Feel, FloorSurface, Level, SCREEN_H, SCREEN_W, SlopeKind, TILE, Tile, fnv1a,
+    Buttons, CoinKind, EXIT_NORMAL, EXIT_SECRET, Feel, FloorSurface, Level, SCREEN_H, SCREEN_W,
+    SlopeKind, TILE, Tile, fnv1a,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -100,6 +101,9 @@ pub struct State {
     /// Compact bitset (one bit per `Level::coins` entry) marking collected coins.
     #[serde(default)]
     pub collected_coins: Vec<u64>,
+    /// Exit identifier reached when `status == Status::Won` (e.g. `"normal"` or `"secret"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub won_exit: Option<String>,
 }
 
 impl State {
@@ -303,25 +307,49 @@ fn move_body(
         }
 
         if let Some((sy, kind)) = best_slope {
-            let cand_y = sy - h;
-            if cand_y < orig_y && box_hits_solid(level, *x, cand_y, w, orig_y - cand_y) {
-                // Pushing up the slope would clip into an overhead solid ceiling: block X move.
-                if *x > orig_x {
-                    c.right = true;
-                } else if *x < orig_x {
-                    c.left = true;
+            // If descending onto a flat surface (such as a one-way `=` bar or overlapping
+            // semi-solid top) that intersects this slope strictly above `sy` at our foot column,
+            // transition onto the flat surface instead of running through it down the slope.
+            let mut flat_catch: Option<i32> = None;
+            let flat_r_min = old_bottom.div_euclid(TILE);
+            let flat_r_max = sy.div_euclid(TILE);
+            for r in flat_r_min..=flat_r_max {
+                let top = r * TILE;
+                if old_bottom <= top && top < sy {
+                    let has_flat = matches!(level.tile(foot_col, r), Tile::Solid | Tile::Platform)
+                        || level.has_semisolid_top(foot_col, r);
+                    if has_flat && flat_catch.is_none_or(|b| top < b) {
+                        flat_catch = Some(top);
+                    }
                 }
-                *x = orig_x;
-                *vx = 0;
-                ny = orig_y;
-                *vy = 0;
-                c.ground = was_on_ground;
-                c.slope = prev_slope;
-            } else {
-                ny = cand_y;
+            }
+
+            if let Some(flat_y) = flat_catch {
+                ny = flat_y - h;
                 *vy = 0;
                 c.ground = true;
-                c.slope = Some(kind);
+                c.slope = None;
+            } else {
+                let cand_y = sy - h;
+                if cand_y < orig_y && box_hits_solid(level, *x, cand_y, w, orig_y - cand_y) {
+                    // Pushing up the slope would clip into an overhead solid ceiling: block X move.
+                    if *x > orig_x {
+                        c.right = true;
+                    } else if *x < orig_x {
+                        c.left = true;
+                    }
+                    *x = orig_x;
+                    *vx = 0;
+                    ny = orig_y;
+                    *vy = 0;
+                    c.ground = was_on_ground;
+                    c.slope = prev_slope;
+                } else {
+                    ny = cand_y;
+                    *vy = 0;
+                    c.ground = true;
+                    c.slope = Some(kind);
+                }
             }
         } else {
             // 2. Standard flat tile & one-way flat landing.
@@ -558,6 +586,7 @@ impl Game {
                 coins: 0,
                 moon_coins: 0,
                 collected_coins,
+                won_exit: None,
             },
         };
         let (cx, cy) = game.initial_camera();
@@ -592,6 +621,15 @@ impl Game {
     /// Current player hitbox height in sub-pixels (accounts for crouching).
     pub fn player_h_sub(&self) -> i32 {
         self.player_h_px() * SUB
+    }
+
+    /// Which Moon Coin slots in `self.level` were collected in this run (ordered by slot index).
+    pub fn collected_moon_coin_slots(&self) -> Vec<bool> {
+        self.level
+            .moon_coin_indices()
+            .into_iter()
+            .map(|idx| self.state.is_coin_collected(idx))
+            .collect()
     }
 
     /// Advance one frame.
@@ -1178,6 +1216,17 @@ impl Game {
                 Command::SetCollectCoins(flag) => {
                     self.state.entities[me_idx].collects_coins = flag;
                 }
+                Command::WinExit(exit) => {
+                    if self.state.status == Status::Playing {
+                        self.state.status = Status::Won;
+                        let name = if exit.is_empty() {
+                            EXIT_NORMAL.to_string()
+                        } else {
+                            exit
+                        };
+                        self.state.won_exit = Some(name);
+                    }
+                }
             }
         }
         if picked_up {
@@ -1378,7 +1427,7 @@ impl Game {
             if stompable && self.state.player.vy > 0 && prev_bottom <= ebox.1 + ebox.3 / 2 {
                 let no_bounce = if scripts.has_handler(&script_id, &Hook::Stomp) {
                     let nb = self.run_hook(i, &Hook::Stomp, scripts, &mut emitted);
-                    if self.state.status == Status::Dead {
+                    if self.state.status != Status::Playing {
                         break;
                     }
                     nb
@@ -1393,7 +1442,7 @@ impl Game {
             } else if !stomped {
                 if scripts.has_handler(&script_id, &Hook::Touch) {
                     self.run_hook(i, &Hook::Touch, scripts, &mut emitted);
-                    if self.state.status == Status::Dead {
+                    if self.state.status != Status::Playing {
                         break;
                     }
                 } else if harmful {
@@ -1405,7 +1454,7 @@ impl Game {
         if !emitted.is_empty() {
             self.state.pending_events.extend(emitted);
         }
-        if self.state.status == Status::Dead {
+        if self.state.status != Status::Playing {
             return;
         }
         if should_bounce {
@@ -1465,9 +1514,18 @@ impl Game {
         let rows = p.y.div_euclid(TILE)..=(p.y + h - 1).div_euclid(TILE);
         for c in cols {
             for r in rows.clone() {
-                if self.level.tile(c, r) == Tile::Goal {
-                    self.state.status = Status::Won;
-                    return;
+                match self.level.tile(c, r) {
+                    Tile::Goal => {
+                        self.state.status = Status::Won;
+                        self.state.won_exit = Some(EXIT_NORMAL.to_string());
+                        return;
+                    }
+                    Tile::SecretGoal => {
+                        self.state.status = Status::Won;
+                        self.state.won_exit = Some(EXIT_SECRET.to_string());
+                        return;
+                    }
+                    _ => {}
                 }
             }
         }

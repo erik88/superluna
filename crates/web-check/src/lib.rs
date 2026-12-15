@@ -6,8 +6,22 @@ use superluna_headless::{Content, Replay};
 
 const FEEL: &str = include_str!("../../../content/feel.ron");
 const ENTITIES: &str = include_str!("../../../content/entities.ron");
-const LEVELS: [&str; 1] = [include_str!("../../../content/levels/meadow-1.ron")];
-const REPLAYS: [&str; 1] = [include_str!("../../../content/levels/meadow-1.replay")];
+const LEVELS: [&str; 4] = [
+    include_str!("../../../content/levels/meadow-1.ron"),
+    include_str!("../../../content/levels/meadow-2.ron"),
+    include_str!("../../../content/levels/meadow-secret.ron"),
+    include_str!("../../../content/levels/moonlit-1.ron"),
+];
+const WORLDS: [&str; 2] = [
+    include_str!("../../../content/worlds/sunlit-meadow.ron"),
+    include_str!("../../../content/worlds/moonlit-ridge.ron"),
+];
+const REPLAYS: [&str; 4] = [
+    include_str!("../../../content/levels/meadow-1.replay"),
+    include_str!("../../../content/levels/meadow-2.replay"),
+    include_str!("../../../content/levels/meadow-secret.replay"),
+    include_str!("../../../content/levels/moonlit-1.replay"),
+];
 const SCRIPTS: [(&str, &str); 4] = [
     (
         "walker",
@@ -27,7 +41,8 @@ const SCRIPTS: [(&str, &str); 4] = [
 /// Number of embedded replays that pass, or -1 if the content fails to load.
 #[unsafe(no_mangle)]
 pub extern "C" fn passing_replays() -> i32 {
-    let Ok(content) = Content::from_sources(FEEL, ENTITIES, &LEVELS, &SCRIPTS) else {
+    let Ok(content) = Content::from_sources_with_worlds(FEEL, ENTITIES, &LEVELS, &WORLDS, &SCRIPTS)
+    else {
         return -1;
     };
     REPLAYS

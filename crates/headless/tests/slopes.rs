@@ -281,3 +281,53 @@ fn enemies_and_rolling_shells_traverse_sloped_semisolids() {
         "walker should turn around at the slope's ledge edge"
     );
 }
+
+#[test]
+fn descending_slope_transitions_onto_intersecting_platform_bar() {
+    let c = content();
+    // Moss hill descending slope at cols 7..=8, rows 3..=4 intersects a horizontal `=` platform
+    // bar at row 4, cols 7..=11. Running down the slope should smoothly catch onto the bar at
+    // y = 4 * TILE_PX instead of falling through to the ground below.
+    let mut g = make_game(
+        &c,
+        r#"semisolids: [
+            (x: 2, y: 3, w: 7, h: 4, style: "moss", right_slope: Steep(2)),
+        ],"#,
+        &[
+            "....................",
+            "....................",
+            "....P...............",
+            "....................",
+            ".......=====........",
+            "....................",
+            "####################",
+        ],
+    );
+    let feet_y_px = |g: &Game| (g.state.player.y + g.player_h_sub()).div_euclid(SUB);
+    // Settle onto the hill top first.
+    for _ in 0..10 {
+        g.step(Buttons::NONE, &c.scripts);
+    }
+    assert!(g.state.player.on_ground);
+    assert_eq!(feet_y_px(&g), 3 * TILE_PX);
+
+    // Run right down the slope across the intersecting platform bar.
+    let mut stood_on_bar_past_slope = false;
+    for _ in 0..70 {
+        g.step(Buttons::RIGHT.with(Buttons::RUN), &c.scripts);
+        let px = g.state.player.x.div_euclid(SUB);
+        if (9 * TILE_PX..=11 * TILE_PX).contains(&px) {
+            assert_eq!(
+                feet_y_px(&g),
+                4 * TILE_PX,
+                "running down a slope into an intersecting platform bar should stay on the bar (px={px})"
+            );
+            assert!(g.state.player.on_ground);
+            stood_on_bar_past_slope = true;
+        }
+    }
+    assert!(
+        stood_on_bar_past_slope,
+        "player should run smoothly onto and across the intersecting platform bar"
+    );
+}

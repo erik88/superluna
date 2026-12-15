@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use superluna_core::{Feel, Level};
+use superluna_core::{Feel, Level, WorldMap, validate_worlds};
 use superluna_script_rhai::RhaiBackend;
 
 /// All game content, loaded from a content directory:
-/// `feel.ron`, `entities.ron`, `levels/*.ron`, `scripts/*.rhai`.
+/// `feel.ron`, `entities.ron`, `levels/*.ron`, `worlds/*.ron`, `scripts/*.rhai`.
 pub struct Content {
     pub dir: PathBuf,
     pub feel: Arc<Feel>,
     pub levels: BTreeMap<String, Arc<Level>>,
+    pub worlds: BTreeMap<String, Arc<WorldMap>>,
     pub scripts: RhaiBackend,
 }
 
@@ -35,6 +36,17 @@ impl Content {
         levels: &[&str],
         scripts: &[(&str, &str)],
     ) -> Result<Content, String> {
+        Self::from_sources_with_worlds(feel, entities, levels, &[], scripts)
+    }
+
+    /// Build from in-memory sources including optional world map RON definitions.
+    pub fn from_sources_with_worlds(
+        feel: &str,
+        entities: &str,
+        levels: &[&str],
+        worlds: &[&str],
+        scripts: &[(&str, &str)],
+    ) -> Result<Content, String> {
         let feel = Arc::new(Feel::from_ron(feel)?);
         let mut backend = RhaiBackend::new();
         for (id, src) in scripts {
@@ -45,10 +57,19 @@ impl Content {
             let level = Level::parse(src, entities).map_err(|e| e.to_string())?;
             map.insert(level.id.clone(), Arc::new(level));
         }
+        let mut world_map = BTreeMap::new();
+        for src in worlds {
+            let world = WorldMap::parse(src).map_err(|e| e.to_string())?;
+            world_map.insert(world.id.clone(), Arc::new(world));
+        }
+        if !world_map.is_empty() {
+            validate_worlds(&world_map, &map).map_err(|errs| errs.join("; "))?;
+        }
         Ok(Content {
             dir: PathBuf::new(),
             feel,
             levels: map,
+            worlds: world_map,
             scripts: backend,
         })
     }
@@ -78,10 +99,25 @@ impl Content {
             }
             levels.insert(level.id.clone(), Arc::new(level));
         }
+
+        let mut worlds = BTreeMap::new();
+        let worlds_dir = dir.join("worlds");
+        if worlds_dir.is_dir() {
+            for p in files_with_ext(&worlds_dir, "ron")? {
+                let world =
+                    WorldMap::parse(&read(&p)?).map_err(|e| format!("{}: {e}", p.display()))?;
+                worlds.insert(world.id.clone(), Arc::new(world));
+            }
+        }
+        if !worlds.is_empty() {
+            validate_worlds(&worlds, &levels).map_err(|errs| errs.join("; "))?;
+        }
+
         Ok(Content {
             dir,
             feel,
             levels,
+            worlds,
             scripts,
         })
     }

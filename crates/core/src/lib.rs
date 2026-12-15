@@ -6,15 +6,22 @@ mod buttons;
 mod feel;
 mod level;
 mod sim;
+mod world;
 
 pub use buttons::Buttons;
 pub use feel::Feel;
 pub use level::{
-    CoinKind, CoinSpawn, EntityDef, FloorSurface, Level, ParseError, SemiSolid, SemiSolidCell,
-    SemiSolidSlope, SlopeGrade, SlopeKind, SlopeRun, Tile,
+    CoinKind, CoinSpawn, EXIT_NORMAL, EXIT_SECRET, EntityDef, FloorSurface, Level, ParseError,
+    SemiSolid, SemiSolidCell, SemiSolidSlope, SlopeGrade, SlopeKind, SlopeRun, Tile,
 };
 pub use sim::{Entity, Game, Player, State, Status};
 pub use superluna_script_api::{self as script_api, SUB, TILE_PX};
+pub use world::{
+    LevelProgress, MAP_REVEAL_SPEED_SUB, MAP_WALK_SPEED_SUB, MapDir, MapEdge, MapNode, MapWalk,
+    NodeKind, OverworldEvent, OverworldState, OverworldTile, PathReveal, PathStyle,
+    UnlockCondition, WorldFile, WorldMap, WorldProgress, WorldTheme, polyline_length_sub,
+    sample_polyline_sub, validate_worlds,
+};
 
 /// Sub-pixel units per tile.
 pub const TILE: i32 = TILE_PX * SUB;

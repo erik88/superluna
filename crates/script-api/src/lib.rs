@@ -129,6 +129,8 @@ pub enum Command {
     NoBounce,
     /// Toggle whether this entity collects coins for the player on overlap (e.g. while thrown or kicked).
     SetCollectCoins(bool),
+    /// Complete the level through a named exit (e.g. `"normal"` or `"secret"`).
+    WinExit(String),
 }
 
 /// A scripting language implementation.

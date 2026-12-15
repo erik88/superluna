@@ -258,8 +258,8 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
     const WHITE: [u8; 3] = [255, 255, 255];
 
     let mut buf = vec![0u8; (SCREEN_W * SCREEN_H * 3) as usize];
-    for px in buf.chunks_exact_mut(3) {
-        px.copy_from_slice(&SKY);
+    for px in buf.as_chunks_mut::<3>().0 {
+        *px = SKY;
     }
 
     let s = &game.state;
@@ -373,6 +373,9 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
                 }
                 Tile::Goal => {
                     fill_rect(&mut buf, tx + 6, ty, 4, TILE_PX, GOAL);
+                }
+                Tile::SecretGoal => {
+                    fill_rect(&mut buf, tx + 5, ty, 6, TILE_PX, [168, 132, 232]);
                 }
                 Tile::Empty => {}
             }

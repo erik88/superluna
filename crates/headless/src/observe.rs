@@ -80,6 +80,7 @@ pub fn ascii_view(game: &Game) -> Vec<String> {
                             | SlopeKind::GentleDownLow => '\\',
                         },
                         Tile::Goal => 'G',
+                        Tile::SecretGoal => 'S',
                     }
                 })
                 .collect()

@@ -1,0 +1,21 @@
+# replay v1
+level moonlit-1
+seed 0
+inputs 24*RX 18*RJX 12*RX 6*RJX 6*RX 12*RJX 12*RX 6*RJX 6*RX 24*RJX 12*RX 72*RJX
+inputs 12*RX 6*RJX 6*RX 6*RJX 6*RX 12*RJX 6*RX 30*RJX 6*RX 6*RJX 6*RX 30*RJX
+inputs 12*RX 12*RJX 18*RX 6*RJX 6*RX 30*RJX 6*RX 24*RJX 6*RX 6*RJX 12*RX 30*RJX
+inputs 12*RX 6*RJX 6*RX 36*RJX 12*RX 12*RJX 18*RX 6*RJX 6*RX 36*RJX 6*RX 18*RJX
+inputs 6*RX 12*RJX 7*RX
+check 60 ff89464c654ff3b2
+check 120 67c44f6c5c03bae6
+check 180 c3bf0434c1dbf99d
+check 240 45c04da9130ba8cc
+check 300 52bdac89d2df167e
+check 360 ea360bbaa199be0e
+check 420 0d95ee92eddb1c21
+check 480 cc10ae540fd7ff25
+check 540 ddd910f54dee0662
+check 600 6435647fe9589cee
+check 660 00d7a3a2eca6375b
+check 709 a23e0edb6d72b4b7
+end won 709
