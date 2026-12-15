@@ -67,6 +67,9 @@ pub struct Entity {
     pub hit_wall_right: bool,
     /// Script state, owned by the engine so it can be saved, replayed and shared across languages.
     pub vars: BTreeMap<String, i64>,
+    /// Whether this entity currently collects coins for the player (e.g. a thrown block or kicked shell).
+    #[serde(default)]
+    pub collects_coins: bool,
 }
 
 /// Everything that changes during play. Serializable: this *is* a save state.
@@ -532,6 +535,7 @@ impl Game {
                     hit_wall_left: false,
                     hit_wall_right: false,
                     vars: BTreeMap::new(),
+                    collects_coins: false,
                 }
             })
             .collect();
@@ -996,6 +1000,7 @@ impl Game {
             e.on_ground = false;
             e.hit_wall_left = false;
             e.hit_wall_right = false;
+            e.collects_coins = !gentle;
         }
         let mut emitted = Vec::new();
         self.run_hook(idx, &Hook::Release, scripts, &mut emitted);
@@ -1163,11 +1168,15 @@ impl Game {
                 Command::Carry => {
                     if self.state.player.carrying.is_none() {
                         self.state.player.carrying = Some(self.state.entities[me_idx].id);
+                        self.state.entities[me_idx].collects_coins = false;
                         picked_up = true;
                     }
                 }
                 Command::NoBounce => {
                     no_bounce = true;
+                }
+                Command::SetCollectCoins(flag) => {
+                    self.state.entities[me_idx].collects_coins = flag;
                 }
             }
         }
@@ -1414,12 +1423,22 @@ impl Game {
             return;
         }
         let p = &self.state.player;
-        let pbox = (p.x, p.y, self.feel.player_w * SUB, self.player_h_sub());
+        let carrying = p.carrying;
+        let mut collectors = Vec::with_capacity(1 + self.state.entities.len());
+        collectors.push((p.x, p.y, self.feel.player_w * SUB, self.player_h_sub()));
+        for e in &self.state.entities {
+            if !e.collects_coins || carrying == Some(e.id) || e.vars.contains_key(REMOVED) {
+                continue;
+            }
+            let def = &self.level.defs[&e.kind];
+            collectors.push((e.x, e.y, def.w * SUB, def.h * SUB));
+        }
         for (idx, coin) in self.level.coins.iter().enumerate() {
             if self.state.is_coin_collected(idx) {
                 continue;
             }
-            if overlaps(pbox, Level::coin_box(coin)) {
+            let cbox = Level::coin_box(coin);
+            if collectors.iter().any(|&box_| overlaps(box_, cbox)) {
                 self.state.mark_coin_collected(idx);
                 match coin.kind {
                     CoinKind::Coin => self.state.coins = self.state.coins.saturating_add(1),

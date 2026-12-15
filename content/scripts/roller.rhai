@@ -91,11 +91,15 @@ fn on_tick(e) {
                 }
                 e.set_vx(vx);
             }
+            if vx == 0 {
+                e.set_collect_coins(false);
+            }
             let timer = e.get_var("timer") - 1;
             if timer <= 0 {
                 e.set_var("state", global::WALK);
                 e.set_var("timer", 0);
                 e.set_var("drop_lock", 0);
+                e.set_collect_coins(false);
             } else {
                 e.set_var("timer", timer);
             }
@@ -140,6 +144,7 @@ fn on_stomp(e) {
             e.set_var("grace", global::KICK_GRACE);
             e.set_var("stomp_grace", global::KICK_STOMP_GRACE);
             e.set_vx(dir * global::ROLL_SPEED);
+            e.set_collect_coins(true);
         }
     } else {
         if state == global::ROLL && e.get_var("stomp_grace") > 0 {
@@ -151,6 +156,7 @@ fn on_stomp(e) {
         e.set_var("grace", global::STOMP_GRACE);
         e.set_var("stomp_grace", 0);
         e.set_vx(0);
+        e.set_collect_coins(false);
     }
 }
 
@@ -179,6 +185,7 @@ fn on_touch(e) {
             e.set_var("timer", 0);
             e.set_var("grace", global::KICK_GRACE);
             e.set_vx(dir * global::ROLL_SPEED);
+            e.set_collect_coins(true);
         }
     } else {
         e.hurt_player();
@@ -193,6 +200,7 @@ fn on_release(e) {
         e.set_var("drop_lock", global::DROP_LOCK);
         e.set_vx(e.player_vx);
         e.set_vy(0);
+        e.set_collect_coins(true);
     } else if e.player_up {
         e.set_var("state", global::CURLED);
         e.set_var("timer", global::WAKE_FRAMES);
@@ -200,6 +208,7 @@ fn on_release(e) {
         e.set_var("drop_lock", 0);
         e.set_vx(e.player_vx / 2);
         e.set_vy(-global::TOSS_VY);
+        e.set_collect_coins(true);
     } else {
         let dir = if e.player_facing < 0 { -1 } else { 1 };
         let boost = (dir * e.player_vx) / 2;
@@ -212,6 +221,7 @@ fn on_release(e) {
         e.set_var("drop_lock", 0);
         e.set_vx(dir * speed);
         e.set_vy(0);
+        e.set_collect_coins(true);
     }
 }
 

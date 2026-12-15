@@ -43,8 +43,11 @@ fn on_tick(e) {
             }
             e.set_vx(vx);
         }
-        if vx == 0 && state == global::THROWN {
-            e.set_var("state", global::REST);
+        if vx == 0 {
+            if state == global::THROWN {
+                e.set_var("state", global::REST);
+            }
+            e.set_collect_coins(false);
         }
     }
 }
@@ -74,11 +77,13 @@ fn on_release(e) {
         e.set_var("drop_lock", global::DROP_LOCK);
         e.set_vx(e.player_vx / 4);
         e.set_vy(0);
+        e.set_collect_coins(true);
     } else if e.player_up {
         e.set_var("state", global::THROWN);
         e.set_var("drop_lock", global::DROP_LOCK);
         e.set_vx(e.player_vx / 3);
         e.set_vy(-global::TOSS_VY);
+        e.set_collect_coins(true);
     } else {
         let dir = if e.player_facing < 0 { -1 } else { 1 };
         let boost = (dir * e.player_vx) / 3;
@@ -87,6 +92,7 @@ fn on_release(e) {
         e.set_var("drop_lock", global::DROP_LOCK);
         e.set_vx(dir * speed);
         e.set_vy(-global::THROW_VY);
+        e.set_collect_coins(true);
     }
 }
 

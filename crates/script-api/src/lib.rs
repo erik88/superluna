@@ -127,6 +127,8 @@ pub enum Command {
     Carry,
     /// Suppress the automatic player bounce during [`Hook::Stomp`] (ignored in other hooks).
     NoBounce,
+    /// Toggle whether this entity collects coins for the player on overlap (e.g. while thrown or kicked).
+    SetCollectCoins(bool),
 }
 
 /// A scripting language implementation.

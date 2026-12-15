@@ -268,3 +268,185 @@ fn coins_and_moon_coins_collect_once_and_survive_save_restore() {
     assert_eq!(g2.state.moon_coins, 1);
     assert_eq!(g2.hash(), g.hash());
 }
+
+#[test]
+fn thrown_and_kicked_objects_collect_coins_and_moon_coins() {
+    let c = content();
+
+    // 1. Forward-thrown stone block collects regular coins and a Moon Coin along its short heavy arc,
+    // then stops collecting once it comes to rest on the ground.
+    let mut g = make_game(
+        &c,
+        "legend: { 's': \"stone\" },",
+        &[
+            "................",
+            "................",
+            "................",
+            "................",
+            "..P.soO.........",
+            "################",
+        ],
+    );
+    let rx = Buttons::RIGHT.with(Buttons::RUN);
+    for _ in 0..45 {
+        g.step(rx, &c.scripts);
+        if g.state.player.carrying.is_some() {
+            break;
+        }
+    }
+    assert!(g.state.player.carrying.is_some(), "should pick up stone");
+    assert_eq!(g.state.coins, 0);
+    // Throw forward while running, then immediately stop moving so only the thrown stone reaches the coins.
+    g.step(Buttons::RIGHT, &c.scripts);
+    assert!(g.state.player.carrying.is_none());
+    for _ in 0..60 {
+        g.step(Buttons::NONE, &c.scripts);
+    }
+    assert!(
+        (g.state.player.x + g.feel.player_w * SUB).div_euclid(SUB) < 5 * TILE_PX,
+        "player should stay clear of the coins so only the thrown stone collects them"
+    );
+    assert_eq!(
+        g.state.coins, 1,
+        "thrown stone block should collect regular coin"
+    );
+    assert_eq!(
+        g.state.moon_coins, 1,
+        "thrown stone block should collect Moon Coin"
+    );
+    assert!(
+        !g.state.entities[0].collects_coins,
+        "resting stone block should clear collects_coins once stopped"
+    );
+
+    // 2. Upward-tossed stone block snags an overhead coin (~2 tiles up).
+    let mut g_up = make_game(
+        &c,
+        "legend: { 's': \"stone\" },",
+        &[
+            "................",
+            "................",
+            ".....o..........",
+            "................",
+            "...P.s..........",
+            "################",
+        ],
+    );
+    for _ in 0..45 {
+        g_up.step(rx, &c.scripts);
+        if g_up.state.player.carrying.is_some() {
+            break;
+        }
+    }
+    assert!(g_up.state.player.carrying.is_some());
+    // Toss straight up while holding UP (heavy stone rises ~2 tiles).
+    for _ in 0..10 {
+        g_up.step(Buttons::UP.with(Buttons::RUN), &c.scripts);
+    }
+    g_up.step(Buttons::UP, &c.scripts);
+    for _ in 0..45 {
+        g_up.step(Buttons::NONE, &c.scripts);
+    }
+    assert_eq!(
+        g_up.state.coins, 1,
+        "upward-tossed stone block should collect overhead coin"
+    );
+
+    // 3. Ground-kicked roller shell collects coins and a Moon Coin as it rolls (including against a wall).
+    let mut g_kick = make_game(
+        &c,
+        "legend: { 'r': \"roller\" },",
+        &[
+            "................",
+            "................",
+            "................",
+            "..............##",
+            "..P..r..oo.O.o##",
+            "################",
+        ],
+    );
+    // Start roller curled so walking into it kicks it right.
+    g_kick.state.entities[0].vars.insert("state".into(), 1);
+    g_kick.state.entities[0].vars.insert("timer".into(), 300);
+    g_kick.state.entities[0].vx = 0;
+    for _ in 0..40 {
+        g_kick.step(Buttons::RIGHT, &c.scripts);
+        if g_kick.state.entities[0].vars.get("state").copied() == Some(2) {
+            break;
+        }
+    }
+    assert_eq!(
+        g_kick.state.entities[0].vars.get("state").copied(),
+        Some(2),
+        "player should kick the curled roller"
+    );
+    // Hold still while the kicked shell rolls through all 3 coins + Moon Coin (even the one flush with the wall).
+    for _ in 0..70 {
+        g_kick.step(Buttons::NONE, &c.scripts);
+    }
+    assert_eq!(
+        g_kick.state.coins, 3,
+        "kicked roller shell should collect all regular coins in its path"
+    );
+    assert_eq!(
+        g_kick.state.moon_coins, 1,
+        "kicked roller shell should collect Moon Coin"
+    );
+
+    // 4. Upward-tossed roller shell collects a high overhead Moon Coin.
+    let mut g_toss = make_game(
+        &c,
+        "legend: { 'r': \"roller\" },",
+        &[
+            "................",
+            ".....O..........",
+            "................",
+            "................",
+            "................",
+            "................",
+            "...P.r..........",
+            "################",
+        ],
+    );
+    g_toss.state.entities[0].vars.insert("state".into(), 1);
+    g_toss.state.entities[0].vars.insert("timer".into(), 300);
+    g_toss.state.entities[0].vx = 0;
+    for _ in 0..40 {
+        g_toss.step(rx, &c.scripts);
+        if g_toss.state.player.carrying.is_some() {
+            break;
+        }
+    }
+    assert!(g_toss.state.player.carrying.is_some());
+    g_toss.step(Buttons::UP.with(Buttons::RUN), &c.scripts);
+    g_toss.step(Buttons::UP, &c.scripts);
+    for _ in 0..60 {
+        g_toss.step(Buttons::NONE, &c.scripts);
+    }
+    assert_eq!(
+        g_toss.state.moon_coins, 1,
+        "upward-tossed roller should collect high overhead Moon Coin"
+    );
+}
+
+#[test]
+fn walking_enemies_and_resting_objects_do_not_collect_coins() {
+    let c = content();
+    let mut g = make_game(
+        &c,
+        "legend: { 'w': \"walker\", 'r': \"roller\", 's': \"stone\" },",
+        &[
+            "....................",
+            "....................",
+            ".P...oo.w...oo.r..s.",
+            "####################",
+        ],
+    );
+    for _ in 0..90 {
+        g.step(Buttons::NONE, &c.scripts);
+    }
+    assert_eq!(
+        g.state.coins, 0,
+        "walking enemies and untouched resting objects must not collect coins"
+    );
+}

@@ -10,7 +10,7 @@
 //!   `is_carried`.
 //! - Script state: `e.get_var("name")` (0 if unset), `e.set_var("name", value)`.
 //! - Commands: `e.set_vx(v)`, `e.set_vy(v)`, `e.emit("event")`, `e.remove()`, `e.remove_other()`,
-//!   `e.hurt_player()`, `e.carry()`, `e.no_bounce()`.
+//!   `e.hurt_player()`, `e.carry()`, `e.no_bounce()`, `e.set_collect_coins(flag)`.
 //! - Queries: `e.solid_at(px, py)`, `e.floor_at(px, py)`, `e.rand(n)` (deterministic, 0..n).
 //!
 //! Handlers: `on_spawn(e)`, `on_tick(e)`, `on_stomp(e)`, `on_touch(e)`, `on_release(e)`,
@@ -166,6 +166,9 @@ impl RhaiBackend {
         engine.register_fn("hurt_player", |c: &mut Ctx| c.push(Command::HurtPlayer));
         engine.register_fn("carry", |c: &mut Ctx| c.push(Command::Carry));
         engine.register_fn("no_bounce", |c: &mut Ctx| c.push(Command::NoBounce));
+        engine.register_fn("set_collect_coins", |c: &mut Ctx, flag: bool| {
+            c.push(Command::SetCollectCoins(flag))
+        });
 
         engine.register_type_with_name::<OtherEntity>("OtherEntity");
         engine.register_get("id", |o: &mut OtherEntity| i64::from(o.0.id));
