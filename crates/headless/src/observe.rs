@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use superluna_core::{Game, SCREEN_H, SCREEN_W, SUB, TILE_PX, Tile};
+use superluna_core::{CoinKind, Game, SCREEN_H, SCREEN_W, SUB, TILE_PX, Tile};
 
 /// The state as agents see it. Positions in pixels (top-left of hitbox), speeds in sub-pixels.
 pub fn observe(game: &Game, ascii: bool) -> Value {
@@ -24,6 +24,9 @@ pub fn observe(game: &Game, ascii: bool) -> Value {
             "x": p.x.div_euclid(SUB), "y": p.y.div_euclid(SUB), "w": game.feel.player_w, "h": game.player_h_px(),
             "vx": p.vx, "vy": p.vy, "on_ground": p.on_ground, "facing": p.facing, "crouching": p.crouching, "carrying": p.carrying,
         },
+        "coins": s.coins,
+        "moon_coins": s.moon_coins,
+        "total_moon_coins": game.level.total_moon_coins(),
         "entities": entities,
         "camera": { "x": s.cam_x.div_euclid(SUB), "y": s.cam_y.div_euclid(SUB) },
         "script_errors": s.script_errors,
@@ -35,8 +38,8 @@ pub fn observe(game: &Game, ascii: bool) -> Value {
     v
 }
 
-/// The visible screen as text, one character per tile: `#` solid, `=` platform, `G` goal,
-/// `@` player, first letter of the kind for entities.
+/// The visible screen as text, one character per tile: `#` solid, `=` platform, `-` semi-solid top,
+/// `o` coin, `O` moon coin, `G` goal, `@` player, first letter of the kind for entities.
 pub fn ascii_view(game: &Game) -> Vec<String> {
     let s = &game.state;
     let c0 = s.cam_x.div_euclid(SUB * TILE_PX);
@@ -46,15 +49,36 @@ pub fn ascii_view(game: &Game) -> Vec<String> {
     let mut grid: Vec<Vec<char>> = (0..rows)
         .map(|r| {
             (0..cols)
-                .map(|c| match game.level.tile(c0 + c, r0 + r) {
-                    Tile::Empty => '.',
-                    Tile::Solid => '#',
-                    Tile::Platform => '=',
-                    Tile::Goal => 'G',
+                .map(|c| {
+                    let (wc, wr) = (c0 + c, r0 + r);
+                    match game.level.tile(wc, wr) {
+                        Tile::Empty => {
+                            if game.level.has_semisolid_top(wc, wr) {
+                                '-'
+                            } else {
+                                '.'
+                            }
+                        }
+                        Tile::Solid => '#',
+                        Tile::Platform => '=',
+                        Tile::Goal => 'G',
+                    }
                 })
                 .collect()
         })
         .collect();
+    for (idx, coin) in game.level.coins.iter().enumerate() {
+        if s.is_coin_collected(idx) {
+            continue;
+        }
+        let (gr, gc) = (coin.y - r0, coin.x - c0);
+        if (0..rows).contains(&gr) && (0..cols).contains(&gc) {
+            grid[gr as usize][gc as usize] = match coin.kind {
+                CoinKind::Coin => 'o',
+                CoinKind::MoonCoin => 'O',
+            };
+        }
+    }
     let mut mark = |x: i32, y: i32, w: i32, h: i32, ch: char| {
         let t = SUB * TILE_PX;
         for r in y.div_euclid(t)..=(y + h * SUB - 1).div_euclid(t) {

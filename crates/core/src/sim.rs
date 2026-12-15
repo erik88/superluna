@@ -1,4 +1,4 @@
-use crate::{Buttons, Feel, Level, SCREEN_H, SCREEN_W, TILE, Tile, fnv1a};
+use crate::{Buttons, CoinKind, Feel, Level, SCREEN_H, SCREEN_W, TILE, Tile, fnv1a};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -72,6 +72,35 @@ pub struct State {
     pub prev_buttons: Buttons,
     /// Script errors (most recent last, capped), so agents and CI can see them.
     pub script_errors: Vec<String>,
+    /// Regular coins collected so far in this run.
+    #[serde(default)]
+    pub coins: u32,
+    /// Big special moon coins collected so far in this run.
+    #[serde(default)]
+    pub moon_coins: u32,
+    /// Compact bitset (one bit per `Level::coins` entry) marking collected coins.
+    #[serde(default)]
+    pub collected_coins: Vec<u64>,
+}
+
+impl State {
+    /// Whether the coin at `idx` in `Level::coins` has been collected.
+    pub fn is_coin_collected(&self, idx: usize) -> bool {
+        let word = idx / 64;
+        let bit = idx % 64;
+        self.collected_coins
+            .get(word)
+            .is_some_and(|w| (w & (1u64 << bit)) != 0)
+    }
+
+    fn mark_coin_collected(&mut self, idx: usize) {
+        let word = idx / 64;
+        let bit = idx % 64;
+        if self.collected_coins.len() <= word {
+            self.collected_coins.resize(word + 1, 0);
+        }
+        self.collected_coins[word] |= 1u64 << bit;
+    }
 }
 
 pub struct Game {
@@ -148,7 +177,7 @@ fn move_body(
         let lands = cols(*x).any(|col| match level.tile(col, row) {
             Tile::Solid => true,
             Tile::Platform => old_bottom < top,
-            _ => false,
+            _ => level.has_semisolid_top(col, row) && old_bottom < top,
         });
         if lands {
             ny = top - h;
@@ -322,6 +351,7 @@ impl Game {
                 }
             })
             .collect();
+        let collected_coins = vec![0u64; level.coins.len().div_ceil(64)];
         let mut game = Game {
             level,
             feel,
@@ -337,6 +367,9 @@ impl Game {
                 cam_dir: 1,
                 prev_buttons: Buttons::NONE,
                 script_errors: Vec::new(),
+                coins: 0,
+                moon_coins: 0,
+                collected_coins,
             },
         };
         let (cx, cy) = game.initial_camera();
@@ -389,6 +422,7 @@ impl Game {
         self.interact_entities(scripts);
         if self.state.status == Status::Playing {
             self.interact(buttons, prev_bottom, scripts);
+            self.collect_coins();
         }
         self.check_status();
         self.step_camera();
@@ -1048,6 +1082,28 @@ impl Game {
             };
         }
         self.retain_entities();
+    }
+
+    fn collect_coins(&mut self) {
+        if self.level.coins.is_empty() || self.state.status != Status::Playing {
+            return;
+        }
+        let p = &self.state.player;
+        let pbox = (p.x, p.y, self.feel.player_w * SUB, self.player_h_sub());
+        for (idx, coin) in self.level.coins.iter().enumerate() {
+            if self.state.is_coin_collected(idx) {
+                continue;
+            }
+            if overlaps(pbox, Level::coin_box(coin)) {
+                self.state.mark_coin_collected(idx);
+                match coin.kind {
+                    CoinKind::Coin => self.state.coins = self.state.coins.saturating_add(1),
+                    CoinKind::MoonCoin => {
+                        self.state.moon_coins = self.state.moon_coins.saturating_add(1);
+                    }
+                }
+            }
+        }
     }
 
     fn check_status(&mut self) {

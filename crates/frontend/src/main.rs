@@ -12,7 +12,7 @@ use macroquad::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use superluna_core::{
-    Buttons, Entity, Feel, Game, Level, SCREEN_H, SCREEN_W, SUB, Status, TILE_PX, Tile,
+    Buttons, CoinKind, Entity, Feel, Game, Level, SCREEN_H, SCREEN_W, SUB, Status, TILE_PX, Tile,
 };
 use superluna_script_rhai::RhaiBackend;
 
@@ -45,6 +45,7 @@ mod embedded {
         include_bytes!("../../../content/music/02-whimsical-hillside.mp3"),
     )];
     pub const TILES_MEADOW: &[u8] = include_bytes!("../../../content/tilesets/meadow.png");
+    pub const TILES_SEMISOLIDS: &[u8] = include_bytes!("../../../content/tilesets/semisolids.png");
     pub const BG_SKY: &[u8] = include_bytes!("../../../content/tilesets/meadow_sky.png");
     pub const BG_HILLS_FAR: &[u8] =
         include_bytes!("../../../content/tilesets/meadow_hills_far.png");
@@ -55,10 +56,12 @@ mod embedded {
     pub const SPRITE_HOPPER: &[u8] = include_bytes!("../../../content/sprites/hopper.png");
     pub const SPRITE_ROLLER: &[u8] = include_bytes!("../../../content/sprites/roller.png");
     pub const SPRITE_STONE: &[u8] = include_bytes!("../../../content/sprites/stone.png");
+    pub const SPRITE_COINS: &[u8] = include_bytes!("../../../content/sprites/coins.png");
 }
 
 struct Art {
     tiles: Texture2D,
+    semisolids: Texture2D,
     sky: Texture2D,
     hills_far: Texture2D,
     hills_near: Texture2D,
@@ -67,6 +70,7 @@ struct Art {
     hopper: Texture2D,
     roller: Texture2D,
     stone: Texture2D,
+    coins: Texture2D,
 }
 
 fn texture_from_png(bytes: &[u8]) -> Texture2D {
@@ -93,6 +97,7 @@ impl Art {
     fn load() -> Self {
         Self {
             tiles: load_texture_asset("tilesets/meadow.png", embedded::TILES_MEADOW),
+            semisolids: load_texture_asset("tilesets/semisolids.png", embedded::TILES_SEMISOLIDS),
             sky: load_texture_asset("tilesets/meadow_sky.png", embedded::BG_SKY),
             hills_far: load_texture_asset("tilesets/meadow_hills_far.png", embedded::BG_HILLS_FAR),
             hills_near: load_texture_asset(
@@ -104,6 +109,7 @@ impl Art {
             hopper: load_texture_asset("sprites/hopper.png", embedded::SPRITE_HOPPER),
             roller: load_texture_asset("sprites/roller.png", embedded::SPRITE_ROLLER),
             stone: load_texture_asset("sprites/stone.png", embedded::SPRITE_STONE),
+            coins: load_texture_asset("sprites/coins.png", embedded::SPRITE_COINS),
         }
     }
 }
@@ -113,6 +119,8 @@ const DEFEAT_SFX_VOLUME: f32 = 0.42;
 const RELEASE_SFX_VOLUME: f32 = 0.32;
 const PLAYER_DEATH_SFX_VOLUME: f32 = 0.48;
 const GOAL_BELL_SFX_VOLUME: f32 = 0.56;
+const COIN_SFX_VOLUME: f32 = 0.34;
+const MOON_COIN_SFX_VOLUME: f32 = 0.48;
 
 /// Ascending major-pentatonic frequencies (Hz) for consecutive rolling-shell combo kills.
 const KNOCK_COMBO_FREQS: [f32; 8] = [
@@ -454,6 +462,216 @@ fn synthesize_goal_bell_sfx_wav() -> Vec<u8> {
     }
 
     pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a crisp 16-bit two-note coin pickup chime (B5 -> E6).
+fn synthesize_coin_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.25;
+    const SPLIT_SECS: f32 = 0.055;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let (freq, lt, decay_rate) = if t < SPLIT_SECS {
+            (987.77f32, t, 8.0f32) // B5
+        } else {
+            (1318.51f32, t - SPLIT_SECS, 14.0f32) // E6
+        };
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let attack = (lt / 0.002).min(1.0);
+        let env = attack * (-lt * decay_rate).exp();
+        let fade = ((DURATION_SECS - t) / 0.02).clamp(0.0, 1.0);
+        let wave = phase.sin() * 0.65
+            + (phase * 2.0).sin() * 0.22 * (-lt * 10.0).exp()
+            + (phase * 3.0).sin() * 0.10 * (-lt * 18.0).exp();
+        let sample = (wave * env * fade * 0.85).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a sparkling 16-bit ascending lunar chime when collecting a big Moon Coin.
+fn synthesize_moon_coin_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.62;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+
+    const NOTES: [(f32, f32, f32, f32); 5] = [
+        (0.00, 0.22, 659.25, 0.36),  // E5
+        (0.06, 0.24, 830.61, 0.36),  // G#5
+        (0.12, 0.28, 987.77, 0.38),  // B5
+        (0.18, 0.44, 1318.51, 0.44), // E6
+        (0.18, 0.42, 1661.22, 0.24), // G#6 shimmer
+    ];
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let mut mix = 0.0f32;
+        for &(start, dur, freq, gain) in &NOTES {
+            if t >= start && t < start + dur {
+                let lt = t - start;
+                let attack = (lt / 0.003).min(1.0);
+                let decay = (-lt * (5.2 / dur.max(0.2))).exp();
+                let fade = ((dur - lt) / 0.03).clamp(0.0, 1.0);
+                let p = std::f32::consts::TAU * freq * lt;
+                let tone = p.sin() * 0.68
+                    + (p * 2.0).sin() * 0.22 * (-lt * 7.0).exp()
+                    + (p * 3.0).sin() * 0.10 * (-lt * 12.0).exp();
+                mix += tone * attack * decay * fade * gain;
+            }
+        }
+        let sample = mix.clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoinSfx {
+    Coin,
+    MoonCoin,
+}
+
+#[derive(Clone, Copy)]
+struct CoinSparkle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    size: f32,
+    color: Color,
+    life: u8,
+    max_life: u8,
+}
+
+/// Visual sparkles and chime rings for collected coins and big Moon Coins.
+struct CoinFx {
+    prev_collected: Vec<u64>,
+    sparkles: Vec<CoinSparkle>,
+    rings: Vec<ChimeRing>,
+}
+
+impl CoinFx {
+    fn new(game: &Game) -> Self {
+        Self {
+            prev_collected: game.state.collected_coins.clone(),
+            sparkles: Vec::new(),
+            rings: Vec::new(),
+        }
+    }
+
+    fn reset(&mut self, game: &Game) {
+        self.prev_collected = game.state.collected_coins.clone();
+        self.sparkles.clear();
+        self.rings.clear();
+    }
+
+    fn spawn_coin_burst(&mut self, cx: f32, cy: f32, moon: bool) {
+        let count = if moon { 12 } else { 6 };
+        let speed = if moon { 1.35 } else { 0.85 };
+        for i in 0..count {
+            let angle = (i as f32 / count as f32) * std::f32::consts::TAU + 0.3;
+            let color = match i % 3 {
+                0 => Color::new(1.0, 0.99, 0.88, 1.0),
+                1 => Color::new(0.99, 0.95, 0.66, 1.0),
+                _ => Color::new(0.95, 0.77, 0.31, 1.0),
+            };
+            let max_life = if moon { 24 } else { 15 };
+            self.sparkles.push(CoinSparkle {
+                x: cx,
+                y: cy,
+                vx: angle.cos() * speed,
+                vy: angle.sin() * speed - if moon { 0.55 } else { 0.45 },
+                size: if moon && i % 2 == 0 { 3.0 } else { 2.0 },
+                color,
+                life: max_life,
+                max_life,
+            });
+        }
+        if moon {
+            self.rings.push(ChimeRing {
+                x: cx,
+                y: cy,
+                radius: 5.0,
+                life: 22,
+                max_life: 22,
+            });
+        }
+    }
+
+    fn step(&mut self, game: &Game) -> Option<CoinSfx> {
+        for sp in &mut self.sparkles {
+            sp.x += sp.vx;
+            sp.y += sp.vy;
+            sp.vx *= 0.93;
+            sp.vy *= 0.93;
+            sp.life = sp.life.saturating_sub(1);
+        }
+        self.sparkles.retain(|sp| sp.life > 0);
+
+        for ring in &mut self.rings {
+            ring.radius += 1.35;
+            ring.life = ring.life.saturating_sub(1);
+        }
+        self.rings.retain(|r| r.life > 0);
+
+        let mut sfx = None;
+        for (idx, coin) in game.level.coins.iter().enumerate() {
+            let now = game.state.is_coin_collected(idx);
+            let word = idx / 64;
+            let bit = idx % 64;
+            let prev = self
+                .prev_collected
+                .get(word)
+                .is_some_and(|w| (w & (1u64 << bit)) != 0);
+            if now && !prev {
+                let (bx, by, bw, bh) = Level::coin_box(coin);
+                let cx = (bx + bw / 2) as f32 / SUB as f32;
+                let cy = (by + bh / 2) as f32 / SUB as f32;
+                match coin.kind {
+                    CoinKind::Coin => {
+                        self.spawn_coin_burst(cx, cy, false);
+                        if sfx.is_none() {
+                            sfx = Some(CoinSfx::Coin);
+                        }
+                    }
+                    CoinKind::MoonCoin => {
+                        self.spawn_coin_burst(cx, cy, true);
+                        sfx = Some(CoinSfx::MoonCoin);
+                    }
+                }
+            }
+        }
+        self.prev_collected.clone_from(&game.state.collected_coins);
+        sfx
+    }
+
+    fn draw(&self, cx: i32, cy: i32) {
+        for ring in &self.rings {
+            let alpha = (ring.life as f32 / ring.max_life as f32).clamp(0.0, 1.0);
+            draw_circle_lines(
+                (ring.x - cx as f32).round(),
+                (ring.y - cy as f32).round(),
+                ring.radius,
+                1.0,
+                Color::new(1.0, 0.96, 0.72, alpha * 0.85),
+            );
+        }
+        for sp in &self.sparkles {
+            let alpha = (sp.life as f32 / sp.max_life as f32).clamp(0.0, 1.0);
+            let mut col = sp.color;
+            col.a = alpha;
+            let sx = (sp.x - cx as f32).round();
+            let sy = (sp.y - cy as f32).round();
+            draw_rectangle(sx, sy, sp.size, sp.size, col);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1649,7 +1867,9 @@ impl LevelClearFx {
         let col = ((px + game.feel.player_w as f32 * 0.5) as i32).div_euclid(TILE_PX);
         let start_row = (feet_y.floor() as i32).div_euclid(TILE_PX).max(0);
         for r in start_row..lvl.height {
-            if matches!(lvl.tile(col, r), Tile::Solid | Tile::Platform) {
+            if matches!(lvl.tile(col, r), Tile::Solid | Tile::Platform)
+                || lvl.has_semisolid_top(col, r)
+            {
                 return (r * TILE_PX) as f32;
             }
         }
@@ -2354,6 +2574,153 @@ fn draw_tile(art: &Art, tx: i32, ty: i32, x: f32, y: f32) {
     );
 }
 
+fn draw_semisolid_tile(art: &Art, tx: i32, ty: i32, x: f32, y: f32) {
+    let t = TILE_PX as f32;
+    draw_texture_ex(
+        &art.semisolids,
+        x,
+        y,
+        WHITE,
+        DrawTextureParams {
+            source: Some(Rect::new(tx as f32 * t, ty as f32 * t, t, t)),
+            ..Default::default()
+        },
+    );
+}
+
+fn draw_semisolids(game: &Game, art: &Art, cx: i32, cy: i32, c0: i32, r0: i32) {
+    let c1 = c0 + SCREEN_W / TILE_PX + 1;
+    let r1 = r0 + SCREEN_H / TILE_PX + 1;
+    for ss in &game.level.semisolids {
+        let row_base = match ss.style.as_str() {
+            "moss" => 2,
+            "timber" => 4,
+            _ => 0,
+        };
+        let min_c = ss.x.max(c0);
+        let max_c = (ss.x + ss.w - 1).min(c1);
+        let min_r = ss.y.max(r0);
+        let max_r = (ss.y + ss.h - 1).min(r1);
+        if min_c > max_c || min_r > max_r {
+            continue;
+        }
+        for r in min_r..=max_r {
+            let ty = if r == ss.y { row_base } else { row_base + 1 };
+            let y = (r * TILE_PX - cy) as f32;
+            for c in min_c..=max_c {
+                let tx = if ss.w == 1 {
+                    4
+                } else if c == ss.x {
+                    0
+                } else if c == ss.x + ss.w - 1 {
+                    3
+                } else {
+                    1 + (c - ss.x).rem_euclid(2)
+                };
+                let x = (c * TILE_PX - cx) as f32;
+                draw_semisolid_tile(art, tx, ty, x, y);
+            }
+        }
+    }
+}
+
+fn draw_coins(game: &Game, art: &Art, cx: i32, cy: i32) {
+    let s = &game.state;
+    let spin_regular = ((s.frame / 8) % 4) as f32;
+    let spin_moon = ((s.frame / 10) % 4) as f32;
+    for (idx, coin) in game.level.coins.iter().enumerate() {
+        if s.is_coin_collected(idx) {
+            continue;
+        }
+        match coin.kind {
+            CoinKind::Coin => {
+                let x = (coin.x * TILE_PX - cx) as f32;
+                let y = (coin.y * TILE_PX - cy) as f32;
+                if x < -16.0 || x > SCREEN_W as f32 || y < -16.0 || y > SCREEN_H as f32 {
+                    continue;
+                }
+                draw_texture_ex(
+                    &art.coins,
+                    x,
+                    y,
+                    WHITE,
+                    DrawTextureParams {
+                        source: Some(Rect::new(spin_regular * 16.0, 0.0, 16.0, 16.0)),
+                        ..Default::default()
+                    },
+                );
+            }
+            CoinKind::MoonCoin => {
+                let bob = ((s.frame as f32 * 0.075 + coin.x as f32 * 0.7).sin() * 1.6).round();
+                let x = (coin.x * TILE_PX - 4 - cx) as f32;
+                let y = ((coin.y + 1) * TILE_PX - 28 - cy) as f32 + bob;
+                if x < -24.0 || x > SCREEN_W as f32 || y < -28.0 || y > SCREEN_H as f32 {
+                    continue;
+                }
+                draw_texture_ex(
+                    &art.coins,
+                    x,
+                    y,
+                    WHITE,
+                    DrawTextureParams {
+                        source: Some(Rect::new(spin_moon * 24.0, 16.0, 24.0, 28.0)),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn draw_coin_hud(game: &Game, art: &Art) {
+    // Top-center: Moon Coin slots (only shown if the level contains any Moon Coins).
+    let moon_indices: Vec<usize> = game
+        .level
+        .coins
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (c.kind == CoinKind::MoonCoin).then_some(i))
+        .collect();
+    if !moon_indices.is_empty() {
+        let spacing = 14.0;
+        let total_w = (moon_indices.len() as f32 - 1.0) * spacing + 16.0;
+        let start_x = ((SCREEN_W as f32 - total_w) * 0.5).floor();
+        for (slot, &coin_idx) in moon_indices.iter().enumerate() {
+            let src_x = if game.state.is_coin_collected(coin_idx) {
+                16.0
+            } else {
+                32.0
+            };
+            draw_texture_ex(
+                &art.coins,
+                start_x + slot as f32 * spacing,
+                1.0,
+                WHITE,
+                DrawTextureParams {
+                    source: Some(Rect::new(src_x, 48.0, 16.0, 16.0)),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    // Top-right: regular coin counter.
+    let count_text = format!("{:02}", game.state.coins);
+    let extra_digits = count_text.len().saturating_sub(2) as f32 * 8.0;
+    let icon_x = SCREEN_W as f32 - 36.0 - extra_digits;
+    draw_texture_ex(
+        &art.coins,
+        icon_x,
+        1.0,
+        WHITE,
+        DrawTextureParams {
+            source: Some(Rect::new(0.0, 48.0, 16.0, 16.0)),
+            ..Default::default()
+        },
+    );
+    draw_hud_text(&count_text, icon_x + 15.0, 12.0, 16.0);
+}
+
 fn draw_parallax_layer(tex: &Texture2D, scroll_x: i32, y: f32) {
     let w = tex.width() as i32;
     let offset = -(scroll_x.rem_euclid(w));
@@ -2498,11 +2865,13 @@ fn draw_carry_grip_paw(x: f32, feet_y: f32, facing_left: bool) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_world(
     game: &Game,
     art: &Art,
     sprint_fx: &SprintFx,
     defeat_fx: &DefeatFx,
+    coin_fx: &CoinFx,
     player_death_fx: &PlayerDeathFx,
     level_clear_fx: &LevelClearFx,
 ) {
@@ -2515,6 +2884,7 @@ fn draw_world(
     draw_parallax_layer(&art.hills_near, (cx * 7) / 20, 116.0);
 
     let (c0, r0) = (cx.div_euclid(TILE_PX), cy.div_euclid(TILE_PX));
+    draw_semisolids(game, art, cx, cy, c0, r0);
     let moon_sway = ((s.frame / 28) % 2) as i32;
     let sparkle_on = s.status == Status::Won || (s.frame / 18).is_multiple_of(3);
 
@@ -2603,6 +2973,8 @@ fn draw_world(
         }
     }
 
+    draw_coins(game, art, cx, cy);
+
     for e in &s.entities {
         if s.player.carrying == Some(e.id) {
             continue;
@@ -2646,6 +3018,7 @@ fn draw_world(
     }
 
     defeat_fx.draw(art, cx, cy);
+    coin_fx.draw(cx, cy);
     player_death_fx.draw(art, cx, cy);
     level_clear_fx.draw(art, cx, cy);
 }
@@ -2671,6 +3044,7 @@ async fn main() {
     let mut sprint_fx = SprintFx::new();
     let mut defeat_fx = DefeatFx::new();
     defeat_fx.sync(&game);
+    let mut coin_fx = CoinFx::new(&game);
     let mut player_death_fx = PlayerDeathFx::new(&game);
     let mut level_clear_fx = LevelClearFx::new(&game);
     let release_sfx = load_sound_from_bytes(&synthesize_release_sfx_wav())
@@ -2689,6 +3063,10 @@ async fn main() {
         .await
         .ok();
     let goal_bell_sfx = load_sound_from_bytes(&synthesize_goal_bell_sfx_wav())
+        .await
+        .ok();
+    let coin_sfx = load_sound_from_bytes(&synthesize_coin_sfx_wav()).await.ok();
+    let moon_coin_sfx = load_sound_from_bytes(&synthesize_moon_coin_sfx_wav())
         .await
         .ok();
     let mut knock_sfx = Vec::with_capacity(KNOCK_COMBO_FREQS.len());
@@ -2731,6 +3109,7 @@ async fn main() {
             game = new_game(&loaded);
             sprint_fx.reset();
             defeat_fx.reset(&game);
+            coin_fx.reset(&game);
             player_death_fx.reset(&game);
             level_clear_fx.reset(&game);
             recording.clear();
@@ -2752,6 +3131,7 @@ async fn main() {
                     game = new_game(&loaded);
                     sprint_fx.reset();
                     defeat_fx.reset(&game);
+                    coin_fx.reset(&game);
                     player_death_fx.reset(&game);
                     level_clear_fx.reset(&game);
                     recording.clear();
@@ -2801,6 +3181,23 @@ async fn main() {
                 }
                 recording.push(b);
             }
+            if let Some(csfx) = coin_fx.step(&game)
+                && !music.muted
+            {
+                let (sound, volume) = match csfx {
+                    CoinSfx::Coin => (coin_sfx.as_ref(), COIN_SFX_VOLUME),
+                    CoinSfx::MoonCoin => (moon_coin_sfx.as_ref(), MOON_COIN_SFX_VOLUME),
+                };
+                if let Some(sfx) = sound {
+                    play_sound(
+                        sfx,
+                        PlaySoundParams {
+                            looped: false,
+                            volume,
+                        },
+                    );
+                }
+            }
             if let Some(death_sfx) = player_death_fx.step(&game)
                 && !music.muted
             {
@@ -2841,11 +3238,13 @@ async fn main() {
             &art,
             &sprint_fx,
             &defeat_fx,
+            &coin_fx,
             &player_death_fx,
             &level_clear_fx,
         );
         let secs = game.state.frame as f32 / superluna_core::FPS as f32;
         draw_hud_text(&format!("{secs:5.1}s"), 4.0, 12.0, 16.0);
+        draw_coin_hud(&game, &art);
         let has_pad = gamepad.has_connected();
         match game.state.status {
             Status::Won => {
@@ -3001,6 +3400,8 @@ mod tests {
         check_wav("player_hit", synthesize_player_hit_sfx_wav());
         check_wav("pit_fall", synthesize_pit_fall_sfx_wav());
         check_wav("goal_bell", synthesize_goal_bell_sfx_wav());
+        check_wav("coin", synthesize_coin_sfx_wav());
+        check_wav("moon_coin", synthesize_moon_coin_sfx_wav());
         for combo in 0..KNOCK_COMBO_FREQS.len() {
             check_wav(&format!("knock[{combo}]"), synthesize_knock_sfx_wav(combo));
         }
@@ -3361,5 +3762,33 @@ mod tests {
             clear_fx.banner_alpha() > 0.9,
             "stage clear banner should fade in smoothly after the celebration beat"
         );
+    }
+
+    #[test]
+    fn coin_fx_triggers_sparkles_rings_and_distinct_sfx() {
+        let loaded = load_embedded();
+        let ron = "(id: \"t\", name: \"T\", rows: [\"............\", \"..P.o..O....\", \"############\"])";
+        let level = Arc::new(Level::parse(ron, embedded::ENTITIES).unwrap());
+        let mut game = Game::new(level, loaded.feel.clone(), 0, &loaded.scripts);
+        let mut fx = CoinFx::new(&game);
+
+        let mut events = Vec::new();
+        let mut saw_ring = false;
+        for _ in 0..100 {
+            game.step(Buttons::RIGHT, &loaded.scripts);
+            if let Some(sfx) = fx.step(&game) {
+                events.push(sfx);
+            }
+            if !fx.rings.is_empty() {
+                saw_ring = true;
+            }
+        }
+        assert_eq!(events, vec![CoinSfx::Coin, CoinSfx::MoonCoin]);
+        assert!(
+            saw_ring,
+            "big Moon Coin should spawn an expanding chime ring"
+        );
+        assert_eq!(game.state.coins, 1);
+        assert_eq!(game.state.moon_coins, 1);
     }
 }

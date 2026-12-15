@@ -1,7 +1,8 @@
+use crate::TILE;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
-use superluna_script_api::{TILE_PX, WorldQuery};
+use superluna_script_api::{SUB, TILE_PX, WorldQuery};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tile {
@@ -42,10 +43,50 @@ fn yes() -> bool {
     true
 }
 
-/// The on-disk level format: an ASCII grid plus a legend for entities.
+fn default_semisolid_style() -> String {
+    "meadow".into()
+}
+
+/// A layered rectangular semi-solid ledge drawn behind terrain and entities.
+/// Its top row acts as a one-way landing surface for both the player and entities.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemiSolid {
+    /// Top-left tile column.
+    pub x: i32,
+    /// Top-left tile row.
+    pub y: i32,
+    /// Width in tiles (must be >= 1).
+    pub w: i32,
+    /// Height in tiles (must be >= 1).
+    pub h: i32,
+    /// Visual style name (e.g. `"meadow"`, `"moss"`, `"timber"`).
+    #[serde(default = "default_semisolid_style")]
+    pub style: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoinKind {
+    /// Standard collectible coin (+1 to the coin counter).
+    Coin,
+    /// Large special collectible coin (crescent moon medallion).
+    MoonCoin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoinSpawn {
+    /// Tile column.
+    pub x: i32,
+    /// Tile row.
+    pub y: i32,
+    pub kind: CoinKind,
+}
+
+/// The on-disk level format: an ASCII grid plus a legend for entities, optional layered
+/// semi-solid rectangles, and optional explicit coin spawns.
 ///
-/// Grid characters: `.` empty, `#` solid, `=` platform, `G` goal, `P` player start. Any other
-/// character must appear in `legend`, which maps it to an entity kind.
+/// Grid characters: `.` empty, `#` solid, `=` platform, `G` goal, `P` player start,
+/// `o` coin, `O` big moon coin (unless overridden in `legend`). Any other character must
+/// appear in `legend`, which maps it to an entity kind.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LevelFile {
     pub id: String,
@@ -54,6 +95,10 @@ pub struct LevelFile {
     pub music: Option<String>,
     #[serde(default)]
     pub legend: BTreeMap<char, String>,
+    #[serde(default)]
+    pub semisolids: Vec<SemiSolid>,
+    #[serde(default)]
+    pub coins: Vec<CoinSpawn>,
     pub rows: Vec<String>,
 }
 
@@ -79,6 +124,12 @@ pub struct Level {
     pub width: i32,
     pub height: i32,
     tiles: Vec<Tile>,
+    /// Layered semi-solid rectangles in back-to-front draw order.
+    pub semisolids: Vec<SemiSolid>,
+    /// Precomputed `width * height` mask of tiles that form the top landing row of a semi-solid.
+    semisolid_tops: Vec<bool>,
+    /// Collectible coins in deterministic reading/declaration order.
+    pub coins: Vec<CoinSpawn>,
     /// Tile column and row of the player start.
     pub player_start: (i32, i32),
     /// Entity kind and tile position, in grid reading order.
@@ -112,6 +163,7 @@ impl Level {
         let mut tiles = vec![Tile::Empty; (width * height) as usize];
         let mut player_start = None;
         let mut spawns = Vec::new();
+        let mut coins = Vec::new();
         for (row, line) in file.rows.iter().enumerate() {
             for (col, c) in line.chars().enumerate() {
                 let (col, row) = (col as i32, row as i32);
@@ -127,24 +179,64 @@ impl Level {
                         Tile::Empty
                     }
                     other => {
-                        let kind = file.legend.get(&other).ok_or_else(|| {
-                            ParseError(format!(
-                                "{}: unknown character '{other}' at column {col}, row {row}",
-                                file.id
-                            ))
-                        })?;
-                        if !defs.contains_key(kind) {
+                        if let Some(kind) = file.legend.get(&other) {
+                            if !defs.contains_key(kind) {
+                                return Err(ParseError(format!(
+                                    "{}: legend maps '{other}' to unknown entity kind '{kind}'",
+                                    file.id
+                                )));
+                            }
+                            spawns.push((kind.clone(), col, row));
+                            Tile::Empty
+                        } else if other == 'o' {
+                            coins.push(CoinSpawn {
+                                x: col,
+                                y: row,
+                                kind: CoinKind::Coin,
+                            });
+                            Tile::Empty
+                        } else if other == 'O' {
+                            coins.push(CoinSpawn {
+                                x: col,
+                                y: row,
+                                kind: CoinKind::MoonCoin,
+                            });
+                            Tile::Empty
+                        } else {
                             return Err(ParseError(format!(
-                                "{}: legend maps '{other}' to unknown entity kind '{kind}'",
+                                "{}: unknown character '{other}' at column {col}, row {row}",
                                 file.id
                             )));
                         }
-                        spawns.push((kind.clone(), col, row));
-                        Tile::Empty
                     }
                 };
                 tiles[(row * width + col) as usize] = tile;
             }
+        }
+        let mut semisolid_tops = vec![false; (width * height) as usize];
+        for (idx, ss) in file.semisolids.iter().enumerate() {
+            if ss.w <= 0 || ss.h <= 0 {
+                return Err(ParseError(format!(
+                    "{}: semisolid #{idx} has non-positive size ({}x{})",
+                    file.id, ss.w, ss.h
+                )));
+            }
+            if ss.y >= 0 && ss.y < height {
+                let c_start = ss.x.max(0);
+                let c_end = (ss.x + ss.w).min(width);
+                for c in c_start..c_end {
+                    semisolid_tops[(ss.y * width + c) as usize] = true;
+                }
+            }
+        }
+        for (idx, coin) in file.coins.iter().enumerate() {
+            if coin.x < 0 || coin.x >= width || coin.y < 0 || coin.y >= height {
+                return Err(ParseError(format!(
+                    "{}: coin #{idx} out of bounds ({}, {})",
+                    file.id, coin.x, coin.y
+                )));
+            }
+            coins.push(*coin);
         }
         let player_start =
             player_start.ok_or_else(|| ParseError(format!("{}: no player start 'P'", file.id)))?;
@@ -155,6 +247,9 @@ impl Level {
             width,
             height,
             tiles,
+            semisolids: file.semisolids,
+            semisolid_tops,
+            coins,
             player_start,
             spawns,
             defs,
@@ -173,6 +268,45 @@ impl Level {
         self.tiles[(row * self.width + col) as usize]
     }
 
+    /// Whether tile `(col, row)` is the standable top surface of any semi-solid rectangle.
+    pub fn has_semisolid_top(&self, col: i32, row: i32) -> bool {
+        if col < 0 || col >= self.width || row < 0 || row >= self.height {
+            return false;
+        }
+        self.semisolid_tops[(row * self.width + col) as usize]
+    }
+
+    /// Whether tile `(col, row)` is a one-way landing surface (thin platform or semi-solid top).
+    pub fn is_one_way(&self, col: i32, row: i32) -> bool {
+        self.tile(col, row) == Tile::Platform || self.has_semisolid_top(col, row)
+    }
+
+    /// Total number of big moon coins placed in this level.
+    pub fn total_moon_coins(&self) -> u32 {
+        self.coins
+            .iter()
+            .filter(|c| c.kind == CoinKind::MoonCoin)
+            .count() as u32
+    }
+
+    /// Pickup hitbox `(x, y, w, h)` in sub-pixels for a coin spawn.
+    pub fn coin_box(coin: &CoinSpawn) -> (i32, i32, i32, i32) {
+        match coin.kind {
+            CoinKind::Coin => (
+                coin.x * TILE + 2 * SUB,
+                coin.y * TILE + SUB,
+                12 * SUB,
+                14 * SUB,
+            ),
+            CoinKind::MoonCoin => (
+                coin.x * TILE,
+                (coin.y + 1) * TILE - 26 * SUB,
+                16 * SUB,
+                24 * SUB,
+            ),
+        }
+    }
+
     pub fn width_px(&self) -> i32 {
         self.width * TILE_PX
     }
@@ -188,10 +322,9 @@ impl WorldQuery for Level {
     }
 
     fn floor_at(&self, px: i32, py: i32) -> bool {
-        matches!(
-            self.tile(px.div_euclid(TILE_PX), py.div_euclid(TILE_PX)),
-            Tile::Solid | Tile::Platform
-        )
+        let (col, row) = (px.div_euclid(TILE_PX), py.div_euclid(TILE_PX));
+        matches!(self.tile(col, row), Tile::Solid | Tile::Platform)
+            || self.has_semisolid_top(col, row)
     }
 }
 
@@ -238,5 +371,85 @@ mod tests {
         )
         .unwrap();
         assert_eq!(lvl.music.as_deref(), Some("02-whimsical-hillside.mp3"));
+    }
+
+    #[test]
+    fn parses_semisolids_and_coins_and_respects_legend_override() {
+        let lvl = Level::parse(
+            "(
+                id: \"t\",
+                name: \"T\",
+                semisolids: [
+                    (x: 1, y: 1, w: 3, h: 2),
+                    (x: 2, y: 0, w: 2, h: 3, style: \"moss\"),
+                ],
+                coins: [(x: 0, y: 0, kind: Coin)],
+                rows: [
+                    \"..o.G\",
+                    \"P.O..\",
+                    \"#####\",
+                ],
+            )",
+            DEFS,
+        )
+        .unwrap();
+        assert_eq!(lvl.semisolids.len(), 2);
+        assert_eq!(lvl.semisolids[0].style, "meadow");
+        assert_eq!(lvl.semisolids[1].style, "moss");
+        // Top rows of both semi-solids are standable; interior body cells are not.
+        assert!(lvl.has_semisolid_top(1, 1));
+        assert!(lvl.has_semisolid_top(2, 1));
+        assert!(lvl.has_semisolid_top(3, 1));
+        assert!(lvl.has_semisolid_top(2, 0));
+        assert!(lvl.has_semisolid_top(3, 0));
+        assert!(!lvl.has_semisolid_top(1, 2));
+        assert!(!lvl.has_semisolid_top(0, 1));
+        assert!(lvl.floor_at(16 + 4, 16 + 2));
+        assert!(!lvl.solid_at(16 + 4, 16 + 2));
+        // Coins from grid + explicit list.
+        assert_eq!(lvl.coins.len(), 3);
+        assert_eq!(lvl.total_moon_coins(), 1);
+        assert_eq!(
+            lvl.coins[0],
+            CoinSpawn {
+                x: 2,
+                y: 0,
+                kind: CoinKind::Coin
+            }
+        );
+        assert_eq!(
+            lvl.coins[1],
+            CoinSpawn {
+                x: 2,
+                y: 1,
+                kind: CoinKind::MoonCoin
+            }
+        );
+        assert_eq!(
+            lvl.coins[2],
+            CoinSpawn {
+                x: 0,
+                y: 0,
+                kind: CoinKind::Coin
+            }
+        );
+
+        // Legend mapping `'o'` overrides built-in coin character.
+        let overridden = Level::parse(
+            "(id: \"t\", name: \"T\", legend: {'o': \"walker\"}, rows: [\"P.o.G\", \"#####\"])",
+            DEFS,
+        )
+        .unwrap();
+        assert!(overridden.coins.is_empty());
+        assert_eq!(overridden.spawns, vec![("walker".to_string(), 2, 0)]);
+
+        // Invalid semi-solid size is rejected.
+        assert!(
+            Level::parse(
+                "(id: \"t\", name: \"T\", semisolids: [(x: 0, y: 0, w: 0, h: 2)], rows: [\"PG\", \"##\"])",
+                DEFS,
+            )
+            .is_err()
+        );
     }
 }

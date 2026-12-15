@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use superluna_core::script_api::NoScripts;
-use superluna_core::{Buttons, Game, Level, SCREEN_H, SCREEN_W, SUB, TILE_PX, Tile};
+use superluna_core::{Buttons, CoinKind, Game, Level, SCREEN_H, SCREEN_W, SUB, TILE_PX, Tile};
 
 /// One frame of ground-truth kinematics.
 #[derive(Clone, Debug)]
@@ -246,6 +246,10 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
     const SOLID: [u8; 3] = [107, 84, 69];
     const SOLID_TOP: [u8; 3] = [92, 158, 92];
     const PLATFORM: [u8; 3] = [204, 179, 115];
+    const SEMISOLID_BODY: [u8; 3] = [171, 152, 122];
+    const SEMISOLID_TOP: [u8; 3] = [122, 179, 86];
+    const COIN: [u8; 3] = [242, 196, 78];
+    const MOON_COIN: [u8; 3] = [254, 243, 168];
     const GOAL: [u8; 3] = [242, 242, 242];
     const PLAYER: [u8; 3] = [51, 77, 191];
     const WHITE: [u8; 3] = [255, 255, 255];
@@ -260,6 +264,15 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
     let cy = s.cam_y.div_euclid(SUB);
     let c0 = cx.div_euclid(TILE_PX);
     let r0 = cy.div_euclid(TILE_PX);
+
+    for ss in &game.level.semisolids {
+        let sx = ss.x * TILE_PX - cx;
+        let sy = ss.y * TILE_PX - cy;
+        let sw = ss.w * TILE_PX;
+        let sh = ss.h * TILE_PX;
+        fill_rect(&mut buf, sx, sy, sw, sh, SEMISOLID_BODY);
+        fill_rect(&mut buf, sx, sy, sw, 5, SEMISOLID_TOP);
+    }
 
     for r in r0..=r0 + SCREEN_H / TILE_PX + 1 {
         for c in c0..=c0 + SCREEN_W / TILE_PX + 1 {
@@ -319,6 +332,25 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
                 Tile::Empty => {}
             }
         }
+    }
+
+    for (idx, coin) in game.level.coins.iter().enumerate() {
+        if s.is_coin_collected(idx) {
+            continue;
+        }
+        let (bx, by, bw, bh) = Level::coin_box(coin);
+        let col = match coin.kind {
+            CoinKind::Coin => COIN,
+            CoinKind::MoonCoin => MOON_COIN,
+        };
+        fill_rect(
+            &mut buf,
+            bx.div_euclid(SUB) - cx,
+            by.div_euclid(SUB) - cy,
+            bw / SUB,
+            bh / SUB,
+            col,
+        );
     }
 
     for e in &s.entities {
