@@ -402,6 +402,11 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
     }
 
     for e in &s.entities {
+        if matches!(e.kind.as_str(), "bouncer" | "hidden_bouncer")
+            && e.vars.get("revealed").copied().unwrap_or(1) == 0
+        {
+            continue;
+        }
         let def = &game.level.defs[&e.kind];
         let ew = game.entity_w_px(e);
         let ex = e.x.div_euclid(SUB) - cx;
@@ -415,10 +420,11 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
             "falling_platform" => [138, 152, 170],
             "shudder_platform" => [186, 124, 64],
             "moving_platform" => [216, 168, 84],
+            "bouncer" | "hidden_bouncer" => [216, 94, 126],
             _ => [255, 0, 255],
         };
         fill_rect(&mut buf, ex, ey, ew, def.h, col);
-        if !def.platform {
+        if !def.platform && !matches!(e.kind.as_str(), "bouncer" | "hidden_bouncer") {
             fill_rect(&mut buf, ex + 3, ey + 3, 2, 2, WHITE);
             fill_rect(&mut buf, ex + ew - 5, ey + 3, 2, 2, WHITE);
         }

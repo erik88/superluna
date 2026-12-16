@@ -50,6 +50,10 @@
                 pause_frames: 10,
             )),
         ),
+        // Cheeky hidden bouncer hovering above the mid-stage gap
+        (kind: "hidden_bouncer", x: Some(46), y: Some(10)),
+        // Visible spring bouncer boosting up toward the tall timber canopy
+        (kind: "bouncer", x: Some(68), y: Some(12)),
     ],
     rows: [
         "..............................................................................................................",

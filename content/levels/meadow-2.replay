@@ -5,16 +5,16 @@ inputs 36*RX 30*RJX 6*RX 6*RJX 6*RX 36*RJX 6*RX 48*RJX 12*RX 6*RJX 6*RX 12*RJX
 inputs 18*RX 42*RJX 12*RX 30*RJX 12*RX 6*RJX 6*RX 18*RJX 6*RX 60*RJX 12*RX 6*RJX
 inputs 6*RX 24*RJX 6*RX 36*RJX 6*RX 30*RJX 6*RX 18*RJX 6*RX 6*RJX 12*RX 54*RJX
 inputs 6*RX 48*RJX 6*RX
-check 60 593903322aa01679
-check 120 ebfa8a6ed9b57b4b
-check 180 fd8fd20a280903d4
-check 240 dbee2864d635bd3f
-check 300 4684ef01df2b4d78
-check 360 3f229904befb81ef
-check 420 763e19e034458ecb
-check 480 3943bf7c0ae6f7d7
-check 540 c92acb2c3bb70949
-check 600 afbd7ef6c8eeab89
-check 660 b2798eca8d670215
-check 708 38f425260b5fc0df
+check 60 3e66bd770b3765cc
+check 120 d5e6403c61e4c5c4
+check 180 215011212b567053
+check 240 07bbad9b011bc126
+check 300 5a672d48200ad17f
+check 360 df26e5007b1f4690
+check 420 9c5651cb57cbcfd8
+check 480 394f78848f6757ac
+check 540 20abf8ff8bf14fd6
+check 600 5bb9f82dc1a9dd24
+check 660 5b7df8ec9954db94
+check 708 4812e522902abc2e
 end won 708

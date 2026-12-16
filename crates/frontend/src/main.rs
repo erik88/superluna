@@ -44,7 +44,7 @@ mod embedded {
         include_str!("../../../content/worlds/sunlit-meadow.ron"),
         include_str!("../../../content/worlds/moonlit-ridge.ron"),
     ];
-    pub const SCRIPTS: [(&str, &str); 8] = [
+    pub const SCRIPTS: [(&str, &str); 9] = [
         (
             "walker",
             include_str!("../../../content/scripts/walker.rhai"),
@@ -70,6 +70,10 @@ mod embedded {
         (
             "moving_platform",
             include_str!("../../../content/scripts/moving_platform.rhai"),
+        ),
+        (
+            "bouncer",
+            include_str!("../../../content/scripts/bouncer.rhai"),
         ),
     ];
     pub const MUSIC: [(&str, &[u8]); 3] = [
@@ -176,6 +180,7 @@ const GOAL_BELL_SFX_VOLUME: f32 = 0.56;
 const COIN_SFX_VOLUME: f32 = 0.34;
 const MOON_COIN_SFX_VOLUME: f32 = 0.48;
 const PLATFORM_SFX_VOLUME: f32 = 0.34;
+const BOUNCER_SFX_VOLUME: f32 = 0.42;
 
 /// Ascending major-pentatonic frequencies (Hz) for consecutive rolling-shell combo kills.
 const KNOCK_COMBO_FREQS: [f32; 8] = [
@@ -210,6 +215,206 @@ pub(crate) fn pcm_to_wav(sample_rate: u32, pcm: &[i16]) -> Vec<u8> {
         wav.extend_from_slice(&s.to_le_bytes());
     }
     wav
+}
+
+/// Synthesize a snappy, rubbery 16-bit boing SFX for bouncers (with an extra reveal chime when `reveal` is true).
+fn synthesize_bouncer_sfx_wav(reveal: bool) -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    let duration = if reveal { 0.22 } else { 0.17 };
+    let num_samples = (SAMPLE_RATE as f32 * duration) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+    let mut chime_phase = 0.0f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / duration;
+        // Upward elastic pitch bend with lively rubber wobble.
+        let wobble = (t * 42.0 * std::f32::consts::TAU).sin() * 48.0 * (1.0 - u);
+        let base_freq = 220.0 + 460.0 * (1.0 - (-t * 24.0).exp()) + wobble;
+        phase += std::f32::consts::TAU * base_freq / SAMPLE_RATE as f32;
+        let attack = (t / 0.003).min(1.0);
+        let env = attack * (1.0 - u).powf(1.5);
+        let boing = (phase.sin() * 0.72 + (phase * 2.0).sin() * 0.22 + (phase * 3.0).sin() * 0.06)
+            * env
+            * 0.65;
+        let reveal_chime = if reveal {
+            let cf = if t < 0.06 { 880.0 } else { 1174.66 };
+            chime_phase += std::f32::consts::TAU * cf / SAMPLE_RATE as f32;
+            let cenv = (t / 0.004).min(1.0) * (-t * 14.0).exp();
+            chime_phase.sin() * cenv * 0.34
+        } else {
+            0.0
+        };
+        let sample = (boing + reveal_chime).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BouncerSfx {
+    Bounce,
+    RevealBounce,
+}
+
+struct BouncerRing {
+    cx: f32,
+    cy: f32,
+    life: u8,
+    max_life: u8,
+    reveal: bool,
+}
+
+struct BouncerSpark {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    life: u8,
+    gold: bool,
+}
+
+/// Frontend-only visual & audio feedback when bouncers reveal or spring the player.
+struct BouncerFx {
+    prev: BTreeMap<u32, (i64, i64)>, // id -> (revealed, anim)
+    rings: Vec<BouncerRing>,
+    sparks: Vec<BouncerSpark>,
+}
+
+impl BouncerFx {
+    fn new(game: &Game) -> Self {
+        let mut fx = Self {
+            prev: BTreeMap::new(),
+            rings: Vec::new(),
+            sparks: Vec::new(),
+        };
+        fx.reset(game);
+        fx
+    }
+
+    fn reset(&mut self, game: &Game) {
+        self.prev.clear();
+        self.rings.clear();
+        self.sparks.clear();
+        for e in &game.state.entities {
+            if matches!(e.kind.as_str(), "bouncer" | "hidden_bouncer") {
+                let rev = e.vars.get("revealed").copied().unwrap_or(1);
+                let anim = e.vars.get("anim").copied().unwrap_or(0);
+                self.prev.insert(e.id, (rev, anim));
+            }
+        }
+    }
+
+    fn spawn_burst(&mut self, cx: f32, cy: f32, reveal: bool) {
+        self.rings.push(BouncerRing {
+            cx,
+            cy,
+            life: if reveal { 14 } else { 10 },
+            max_life: if reveal { 14 } else { 10 },
+            reveal,
+        });
+        const DIRS: [(f32, f32); 8] = [
+            (1.5, 0.0),
+            (-1.5, 0.0),
+            (0.0, 1.5),
+            (0.0, -1.5),
+            (1.1, 1.1),
+            (-1.1, 1.1),
+            (1.1, -1.1),
+            (-1.1, -1.1),
+        ];
+        let count = if reveal { 8 } else { 6 };
+        for (i, &(vx, vy)) in DIRS.iter().take(count).enumerate() {
+            self.sparks.push(BouncerSpark {
+                x: cx,
+                y: cy,
+                vx: vx * if reveal { 1.15 } else { 0.95 },
+                vy: vy * if reveal { 1.15 } else { 0.95 },
+                life: if reveal { 14 } else { 10 },
+                gold: reveal || i % 2 == 0,
+            });
+        }
+    }
+
+    fn step(&mut self, game: &Game) -> Option<BouncerSfx> {
+        for r in &mut self.rings {
+            r.life = r.life.saturating_sub(1);
+        }
+        self.rings.retain(|r| r.life > 0);
+        for sp in &mut self.sparks {
+            sp.x += sp.vx;
+            sp.y += sp.vy;
+            sp.vx *= 0.90;
+            sp.vy *= 0.90;
+            sp.life = sp.life.saturating_sub(1);
+        }
+        self.sparks.retain(|sp| sp.life > 0);
+
+        let mut sfx = None;
+        let mut next = BTreeMap::new();
+        for e in &game.state.entities {
+            if !matches!(e.kind.as_str(), "bouncer" | "hidden_bouncer") {
+                continue;
+            }
+            let rev = e.vars.get("revealed").copied().unwrap_or(1);
+            let anim = e.vars.get("anim").copied().unwrap_or(0);
+            let (prev_rev, prev_anim) = self.prev.get(&e.id).copied().unwrap_or((rev, 0));
+            let cx = e.x as f32 / SUB as f32 + game.entity_w_px(e) as f32 * 0.5;
+            let cy = e.y as f32 / SUB as f32 + game.level.defs[&e.kind].h as f32 * 0.5;
+            if prev_rev == 0 && rev == 1 {
+                self.spawn_burst(cx, cy, true);
+                sfx = Some(BouncerSfx::RevealBounce);
+            } else if anim > prev_anim {
+                self.spawn_burst(cx, cy, false);
+                if sfx.is_none() {
+                    sfx = Some(BouncerSfx::Bounce);
+                }
+            }
+            next.insert(e.id, (rev, anim));
+        }
+        self.prev = next;
+        sfx
+    }
+
+    fn draw(&self, cx: i32, cy: i32) {
+        let (cxf, cyf) = (cx as f32, cy as f32);
+        for r in &self.rings {
+            let t = 1.0 - (r.life as f32 / r.max_life as f32);
+            let rad = 7.0 + t * if r.reveal { 11.0 } else { 7.0 };
+            let alpha = (1.0 - t) * 0.78;
+            let col = if r.reveal {
+                Color::new(0.99, 0.89, 0.55, alpha)
+            } else {
+                Color::new(0.96, 0.62, 0.72, alpha)
+            };
+            let (sx, sy) = ((r.cx - cxf).floor(), (r.cy - cyf).floor());
+            // Pixel-crisp octagonal burst ring (1 px dots around the perimeter).
+            let rr = rad.round();
+            let diag = (rad * 0.71).round();
+            for (ox, oy) in [
+                (rr, 0.0),
+                (-rr, 0.0),
+                (0.0, rr),
+                (0.0, -rr),
+                (diag, diag),
+                (-diag, diag),
+                (diag, -diag),
+                (-diag, -diag),
+            ] {
+                draw_rectangle(sx + ox, sy + oy, 2.0, 2.0, col);
+            }
+        }
+        for sp in &self.sparks {
+            let alpha = (sp.life as f32 / 14.0).clamp(0.0, 1.0);
+            let col = if sp.gold {
+                Color::new(1.0, 0.93, 0.64, alpha)
+            } else {
+                Color::new(0.97, 0.68, 0.78, alpha)
+            };
+            let size = if sp.life > 6 { 2.0 } else { 1.0 };
+            draw_rectangle((sp.x - cxf).floor(), (sp.y - cyf).floor(), size, size, col);
+        }
+    }
 }
 
 /// Synthesize a crisp, light stone click-drop when an immediate-drop platform releases.
@@ -1311,7 +1516,10 @@ impl DefeatFx {
             .state
             .entities
             .iter()
-            .filter(|e| !game.level.defs[&e.kind].platform)
+            .filter(|e| {
+                !game.level.defs[&e.kind].platform
+                    && !matches!(e.kind.as_str(), "bouncer" | "hidden_bouncer")
+            })
             .map(|e| snapshot_entity(game, e))
             .collect();
     }
@@ -1481,12 +1689,15 @@ impl DefeatFx {
         }
         self.particles.retain(|pt| pt.life > 0);
 
-        // Snapshot current entities to compare against previous frame (skipping platforms).
+        // Snapshot current entities to compare against previous frame (skipping platforms and bouncers).
         let curr: Vec<EntitySnap> = game
             .state
             .entities
             .iter()
-            .filter(|e| !game.level.defs[&e.kind].platform)
+            .filter(|e| {
+                !game.level.defs[&e.kind].platform
+                    && !matches!(e.kind.as_str(), "bouncer" | "hidden_bouncer")
+            })
             .map(|e| snapshot_entity(game, e))
             .collect();
 
@@ -3324,6 +3535,71 @@ fn draw_moving_platform(x: f32, y: f32, w: i32, vx: i32, vy: i32, frame: u64) {
     draw_rectangle(hub_x + 2.0, hub_y + 1.0, 2.0, 1.0, steel_hi);
 }
 
+/// 16-bit storybook spring bumper orb with colored plum rim (no black contours) and elastic pop.
+fn draw_bouncer(x: f32, y: f32, revealed: i64, anim: i64, frame: u64) {
+    if revealed == 0 {
+        return;
+    }
+    // Elastic squash-and-stretch offsets when bouncing or newly revealed.
+    let (ox, oy, w, h, flash) = match anim {
+        11..=14 => (-1.0, -1.0, 18.0, 18.0, true),
+        7..=10 => (1.0, -1.0, 14.0, 18.0, false),
+        4..=6 => (-1.0, 1.0, 18.0, 14.0, false),
+        1..=3 => (0.0, 0.0, 16.0, 16.0, false),
+        _ => (0.0, 0.0, 16.0, 16.0, false),
+    };
+    let bx = x + ox;
+    let by = y + oy;
+
+    let rim = Color::new(0.31, 0.16, 0.30, 1.0); // warm deep plum contour (not pure black)
+    let shadow = Color::new(0.61, 0.21, 0.36, 1.0); // rich berry underside
+    let body = if flash {
+        Color::new(0.95, 0.56, 0.67, 1.0)
+    } else {
+        Color::new(0.84, 0.35, 0.48, 1.0)
+    };
+    let dome_hi = if flash {
+        Color::new(1.0, 0.88, 0.82, 1.0)
+    } else {
+        Color::new(0.96, 0.57, 0.64, 1.0)
+    };
+    let spec = Color::new(1.0, 0.85, 0.88, 1.0);
+    let gold = Color::new(0.97, 0.84, 0.49, 1.0);
+    let cream = Color::new(1.0, 0.98, 0.89, 1.0);
+
+    // Rounded cushion silhouette (cut 2x2 corners for a plump orb feel).
+    draw_rectangle(bx + 2.0, by, w - 4.0, h, rim);
+    draw_rectangle(bx, by + 2.0, w, h - 4.0, rim);
+    draw_rectangle(bx + 1.0, by + 1.0, w - 2.0, h - 2.0, rim);
+
+    // Inner cushion body & shading.
+    draw_rectangle(bx + 2.0, by + 1.0, w - 4.0, h - 2.0, shadow);
+    draw_rectangle(bx + 1.0, by + 2.0, w - 2.0, h - 4.0, shadow);
+    draw_rectangle(bx + 2.0, by + 1.0, w - 4.0, h - 4.0, body);
+    draw_rectangle(bx + 1.0, by + 2.0, w - 2.0, h - 5.0, body);
+
+    // Sunlit upper dome highlight.
+    draw_rectangle(bx + 3.0, by + 2.0, w - 6.0, 3.0, dome_hi);
+    draw_rectangle(bx + 4.0, by + 2.0, (w - 9.0).max(2.0), 1.0, spec);
+
+    // Subtle golden corner studs.
+    draw_rectangle(bx + 3.0, by + 3.0, 1.0, 1.0, gold);
+    draw_rectangle(bx + w - 4.0, by + 3.0, 1.0, 1.0, gold);
+    draw_rectangle(bx + 3.0, by + h - 4.0, 1.0, 1.0, gold);
+    draw_rectangle(bx + w - 4.0, by + h - 4.0, 1.0, 1.0, gold);
+
+    // Center 4-point starburst emblem (gently glints every ~40 frames).
+    let mx = bx + (w * 0.5).floor();
+    let my = by + (h * 0.5).floor();
+    let glint = flash || (frame / 10).is_multiple_of(4);
+    let star_col = if glint { cream } else { gold };
+    draw_rectangle(mx - 3.0, my - 1.0, 6.0, 2.0, gold);
+    draw_rectangle(mx - 1.0, my - 3.0, 2.0, 6.0, gold);
+    draw_rectangle(mx - 2.0, my - 1.0, 4.0, 2.0, star_col);
+    draw_rectangle(mx - 1.0, my - 2.0, 2.0, 4.0, star_col);
+    draw_rectangle(mx - 1.0, my - 1.0, 2.0, 2.0, cream);
+}
+
 fn draw_entity(game: &Game, art: &Art, defeat_fx: &DefeatFx, e: &Entity, cx: i32, cy: i32) {
     let s = &game.state;
     let (x, y) = (
@@ -3461,6 +3737,11 @@ fn draw_entity(game: &Game, art: &Art, defeat_fx: &DefeatFx, e: &Entity, cx: i32
         "moving_platform" => {
             draw_moving_platform(x, y, game.entity_w_px(e), e.vx, e.vy, s.frame);
         }
+        "bouncer" | "hidden_bouncer" => {
+            let revealed = e.vars.get("revealed").copied().unwrap_or(1);
+            let anim = e.vars.get("anim").copied().unwrap_or(0);
+            draw_bouncer(x, y, revealed, anim, s.frame);
+        }
         _ => {
             let def = &game.level.defs[&e.kind];
             draw_rectangle(x, y, game.entity_w_px(e) as f32, def.h as f32, MAGENTA);
@@ -3494,6 +3775,7 @@ fn draw_world(
     sprint_fx: &SprintFx,
     defeat_fx: &DefeatFx,
     coin_fx: &CoinFx,
+    bouncer_fx: &BouncerFx,
     player_death_fx: &PlayerDeathFx,
     level_clear_fx: &LevelClearFx,
 ) {
@@ -3712,6 +3994,7 @@ fn draw_world(
 
     defeat_fx.draw(art, cx, cy);
     coin_fx.draw(cx, cy);
+    bouncer_fx.draw(cx, cy);
     player_death_fx.draw(art, cx, cy);
     level_clear_fx.draw(art, cx, cy);
 }
@@ -3896,6 +4179,7 @@ async fn main() {
     defeat_fx.sync(&game);
     let mut coin_fx = CoinFx::new(&game);
     let mut platform_fx = PlatformFx::new(&game);
+    let mut bouncer_fx = BouncerFx::new(&game);
     let mut player_death_fx = PlayerDeathFx::new(&game);
     let mut level_clear_fx = LevelClearFx::new(&game);
 
@@ -3928,6 +4212,12 @@ async fn main() {
         .await
         .ok();
     let platform_shudder_sfx = load_sound_from_bytes(&synthesize_platform_shudder_sfx_wav())
+        .await
+        .ok();
+    let bouncer_sfx = load_sound_from_bytes(&synthesize_bouncer_sfx_wav(false))
+        .await
+        .ok();
+    let bouncer_reveal_sfx = load_sound_from_bytes(&synthesize_bouncer_sfx_wav(true))
         .await
         .ok();
     let map_step_sfx = load_sound_from_bytes(&synthesize_map_step_sfx_wav())
@@ -4034,6 +4324,7 @@ async fn main() {
                             defeat_fx.reset(&game);
                             coin_fx.reset(&game);
                             platform_fx.reset(&game);
+                            bouncer_fx.reset(&game);
                             player_death_fx.reset(&game);
                             level_clear_fx.reset(&game);
                             recording.clear();
@@ -4092,6 +4383,7 @@ async fn main() {
                                 defeat_fx.reset(&game);
                                 coin_fx.reset(&game);
                                 platform_fx.reset(&game);
+                                bouncer_fx.reset(&game);
                                 player_death_fx.reset(&game);
                                 level_clear_fx.reset(&game);
                                 recording.clear();
@@ -4116,6 +4408,7 @@ async fn main() {
                         defeat_fx.reset(&game);
                         coin_fx.reset(&game);
                         platform_fx.reset(&game);
+                        bouncer_fx.reset(&game);
                         player_death_fx.reset(&game);
                         level_clear_fx.reset(&game);
                         recording.clear();
@@ -4145,6 +4438,7 @@ async fn main() {
                         defeat_fx.reset(&game);
                         coin_fx.reset(&game);
                         platform_fx.reset(&game);
+                        bouncer_fx.reset(&game);
                         player_death_fx.reset(&game);
                         level_clear_fx.reset(&game);
                         recording.clear();
@@ -4300,6 +4594,13 @@ async fn main() {
                             };
                             play_sfx(sound, music.muted, PLATFORM_SFX_VOLUME);
                         }
+                        if let Some(bsfx) = bouncer_fx.step(&game) {
+                            let sound = match bsfx {
+                                BouncerSfx::Bounce => bouncer_sfx.as_ref(),
+                                BouncerSfx::RevealBounce => bouncer_reveal_sfx.as_ref(),
+                            };
+                            play_sfx(sound, music.muted, BOUNCER_SFX_VOLUME);
+                        }
                         if let Some(death_sfx) = player_death_fx.step(&game) {
                             let sound = match death_sfx {
                                 PlayerDeathSfx::Hit => player_hit_sfx.as_ref(),
@@ -4356,6 +4657,7 @@ async fn main() {
                     &sprint_fx,
                     &defeat_fx,
                     &coin_fx,
+                    &bouncer_fx,
                     &player_death_fx,
                     &level_clear_fx,
                 );
@@ -5026,11 +5328,45 @@ mod tests {
             synthesize_secret_shrine_sfx_wav(),
             synthesize_platform_drop_sfx_wav(),
             synthesize_platform_shudder_sfx_wav(),
+            synthesize_bouncer_sfx_wav(false),
+            synthesize_bouncer_sfx_wav(true),
         ] {
             assert_eq!(&wav[0..4], b"RIFF");
             assert_eq!(&wav[8..12], b"WAVE");
             assert!(wav.len() > 200);
         }
+    }
+
+    #[test]
+    fn bouncer_fx_triggers_reveal_and_bounce_sfx_and_particles() {
+        let loaded = load_embedded();
+        let ron = "(id: \"t\", name: \"T\", entities: [(kind: \"hidden_bouncer\", x: Some(2), y: Some(2))], rows: [\"............\", \"............\", \"............\", \"............\", \"..P........G\", \"############\"])";
+        let level = Arc::new(Level::parse(ron, embedded::ENTITIES).unwrap());
+        let mut game = Game::new(level, loaded.feel.clone(), 0, &loaded.scripts);
+        let mut fx = BouncerFx::new(&game);
+
+        // Settle, then jump up into the hidden bouncer to reveal & bounce off it.
+        game.step(Buttons::NONE, &loaded.scripts);
+        fx.step(&game);
+        let mut events = Vec::new();
+        let mut saw_particles = false;
+        for _ in 0..35 {
+            game.step(Buttons::JUMP, &loaded.scripts);
+            if let Some(sfx) = fx.step(&game) {
+                events.push(sfx);
+            }
+            if !fx.rings.is_empty() && !fx.sparks.is_empty() {
+                saw_particles = true;
+            }
+        }
+        assert!(
+            events.contains(&BouncerSfx::RevealBounce),
+            "first contact with hidden_bouncer should emit RevealBounce SFX (saw {events:?})"
+        );
+        assert!(
+            saw_particles,
+            "bouncer reveal should spawn burst ring and sparkle particles"
+        );
     }
 
     #[test]

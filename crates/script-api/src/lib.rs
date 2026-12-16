@@ -159,6 +159,13 @@ pub enum Command {
     SetCollectCoins(bool),
     /// Complete the level through a named exit (e.g. `"normal"` or `"secret"`).
     WinExit(String),
+    /// Bounce the player cleanly away from this entity's contacted face.
+    BouncePlayer {
+        side_vx: i32,
+        up_vy: i32,
+        up_vy_held: i32,
+        down_vy: i32,
+    },
 }
 
 /// A scripting language implementation.

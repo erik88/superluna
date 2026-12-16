@@ -9,4 +9,6 @@
     "falling_platform": (script: "falling_platform", w: 48, h: 8, gravity: false, stompable: false, harmful: false, tile_collide: false, platform: true),
     "shudder_platform": (script: "shudder_platform", w: 48, h: 8, gravity: false, stompable: false, harmful: false, tile_collide: false, platform: true),
     "moving_platform": (script: "moving_platform", w: 48, h: 8, gravity: false, stompable: false, harmful: false, tile_collide: false, platform: true),
+    "bouncer": (script: "bouncer", w: 16, h: 16, gravity: false, stompable: false, harmful: false, tile_collide: false),
+    "hidden_bouncer": (script: "bouncer", w: 16, h: 16, gravity: false, stompable: false, harmful: false, tile_collide: false),
 }

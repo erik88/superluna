@@ -110,6 +110,11 @@ pub fn ascii_view(game: &Game) -> Vec<String> {
         }
     };
     for e in &s.entities {
+        if matches!(e.kind.as_str(), "bouncer" | "hidden_bouncer")
+            && e.vars.get("revealed").copied().unwrap_or(1) == 0
+        {
+            continue;
+        }
         let def = &game.level.defs[&e.kind];
         mark(
             e.x,

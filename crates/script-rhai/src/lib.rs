@@ -11,7 +11,7 @@
 //! - Script state: `e.get_var("name")` (0 if unset), `e.set_var("name", value)`.
 //! - Commands: `e.set_vx(v)`, `e.set_vy(v)`, `e.emit("event")`, `e.remove()`, `e.remove_other()`,
 //!   `e.hurt_player()`, `e.carry()`, `e.no_bounce()`, `e.set_collect_coins(flag)`,
-//!   `e.win_exit("secret")`.
+//!   `e.win_exit("secret")`, `e.bounce_player(side_vx, up_vy, up_vy_held, down_vy)`.
 //! - Queries: `e.solid_at(px, py)`, `e.floor_at(px, py)`, `e.rand(n)` (deterministic, 0..n),
 //!   `e.path_len`, `e.path_mode` (0 ping-pong, 1 loop, 2 once), `e.path_speed`, `e.path_pause`,
 //!   `e.path_phase`, `e.path_x(dist)`, `e.path_y(dist)`.
@@ -195,6 +195,17 @@ impl RhaiBackend {
         engine.register_fn("win_exit", |c: &mut Ctx, exit: &str| {
             c.push(Command::WinExit(exit.to_string()))
         });
+        engine.register_fn(
+            "bounce_player",
+            |c: &mut Ctx, side_vx: i64, up_vy: i64, up_vy_held: i64, down_vy: i64| {
+                c.push(Command::BouncePlayer {
+                    side_vx: to_i32(side_vx),
+                    up_vy: to_i32(up_vy),
+                    up_vy_held: to_i32(up_vy_held),
+                    down_vy: to_i32(down_vy),
+                })
+            },
+        );
 
         engine.register_type_with_name::<OtherEntity>("OtherEntity");
         engine.register_get("id", |o: &mut OtherEntity| i64::from(o.0.id));

@@ -22,7 +22,7 @@ const REPLAYS: [&str; 4] = [
     include_str!("../../../content/levels/meadow-secret.replay"),
     include_str!("../../../content/levels/moonlit-1.replay"),
 ];
-const SCRIPTS: [(&str, &str); 8] = [
+const SCRIPTS: [(&str, &str); 9] = [
     (
         "walker",
         include_str!("../../../content/scripts/walker.rhai"),
@@ -48,6 +48,10 @@ const SCRIPTS: [(&str, &str); 8] = [
     (
         "moving_platform",
         include_str!("../../../content/scripts/moving_platform.rhai"),
+    ),
+    (
+        "bouncer",
+        include_str!("../../../content/scripts/bouncer.rhai"),
     ),
 ];
 

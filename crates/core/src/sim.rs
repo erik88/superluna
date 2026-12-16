@@ -892,7 +892,12 @@ impl Game {
                 platforms: rects,
             })
         };
-        let prev_bottom = self.state.player.y + self.player_h_sub();
+        let prev_pbox = (
+            self.state.player.x,
+            self.state.player.y,
+            self.feel.player_w * SUB,
+            self.player_h_sub(),
+        );
         self.step_player(buttons, &platforms);
         self.state.prev_buttons = buttons;
         let carry_events = self.step_carry(buttons, &world, scripts);
@@ -903,7 +908,7 @@ impl Game {
         self.state.pending_events = emitted;
         self.interact_entities(&world, scripts);
         if self.state.status == Status::Playing {
-            self.interact(buttons, prev_bottom, &world, scripts);
+            self.interact(buttons, prev_pbox, &world, scripts);
             self.collect_coins();
         }
         self.check_status();
@@ -1696,11 +1701,157 @@ impl Game {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn apply_bounce_player(
+        &mut self,
+        me_idx: usize,
+        prev_pbox: (i32, i32, i32, i32),
+        buttons: Buttons,
+        side_vx: i32,
+        up_vy: i32,
+        up_vy_held: i32,
+        down_vy: i32,
+    ) {
+        let (me_id, bx, by, bw, bh) = {
+            let e = &self.state.entities[me_idx];
+            let def = &self.level.defs[&e.kind];
+            (e.id, e.x, e.y, self.entity_w_sub(e), def.h * SUB)
+        };
+        let solids = self.solid_entity_boxes(Some(me_id), false);
+        let pw = self.feel.player_w * SUB;
+        let ph = self.player_h_sub();
+        let (px0, py0, _, ph0) = prev_pbox;
+        let px = self.state.player.x;
+        let py = self.state.player.y;
+
+        #[derive(Clone, Copy)]
+        enum Face {
+            Top,
+            Bottom,
+            Left,
+            Right,
+        }
+        let face = if py0 + ph0 <= by {
+            Face::Top
+        } else if py0 >= by + bh {
+            Face::Bottom
+        } else if px0 + pw <= bx {
+            Face::Left
+        } else if px0 >= bx + bw {
+            Face::Right
+        } else {
+            let ov_top = (py + ph - by).max(0);
+            let ov_bottom = (by + bh - py).max(0);
+            let ov_left = (px + pw - bx).max(0);
+            let ov_right = (bx + bw - px).max(0);
+            let min_v = ov_top.min(ov_bottom);
+            let min_h = ov_left.min(ov_right);
+            if min_v <= min_h {
+                if ov_top <= ov_bottom {
+                    Face::Top
+                } else {
+                    Face::Bottom
+                }
+            } else if ov_left <= ov_right {
+                Face::Left
+            } else {
+                Face::Right
+            }
+        };
+
+        let side_vx = side_vx.clamp(0, MAX_SPEED);
+        let up_vy = up_vy.clamp(0, MAX_SPEED);
+        let up_vy_held = up_vy_held.clamp(0, MAX_SPEED);
+        let down_vy = down_vy.clamp(0, MAX_SPEED);
+
+        // Exit slope-slide cleanly (un-compacting only when ceiling clearance allows).
+        if self.state.player.sliding {
+            let dh = (self.feel.player_h - self.feel.player_crouch_h) * SUB;
+            let can_stand = !box_hits_solid_any(
+                &self.level,
+                &solids,
+                self.state.player.x,
+                self.state.player.y - dh,
+                pw,
+                self.feel.player_h * SUB,
+            );
+            self.state.player.sliding = false;
+            if can_stand {
+                self.state.player.y -= dh;
+            } else {
+                self.state.player.crouching = true;
+            }
+        }
+        let ph = self.player_h_sub();
+        let p = &mut self.state.player;
+        match face {
+            Face::Top => {
+                let ny = by - ph;
+                if !box_hits_solid_any(&self.level, &solids, p.x, ny, pw, ph) {
+                    p.y = ny;
+                }
+                p.vy = if buttons.has(Buttons::JUMP) {
+                    -up_vy_held
+                } else {
+                    -up_vy
+                };
+                p.on_ground = false;
+                p.ground_slope = None;
+                p.riding_platform = None;
+                p.coyote = 0;
+                p.buffer = 0;
+            }
+            Face::Bottom => {
+                let ny = by + bh;
+                if !box_hits_solid_any(&self.level, &solids, p.x, ny, pw, ph) {
+                    p.y = ny;
+                }
+                p.vy = p.vy.max(down_vy);
+                p.on_ground = false;
+                p.ground_slope = None;
+                p.riding_platform = None;
+                p.coyote = 0;
+            }
+            Face::Left => {
+                let nx = bx - pw;
+                if !box_hits_solid_any(&self.level, &solids, nx, p.y, pw, ph) {
+                    p.x = nx;
+                }
+                p.vx = -side_vx;
+                if p.on_ground || p.vy >= 0 {
+                    p.vy = -(up_vy / 2);
+                }
+                p.on_ground = false;
+                p.ground_slope = None;
+                p.riding_platform = None;
+                p.coyote = 0;
+                p.sprint_charge = 0;
+            }
+            Face::Right => {
+                let nx = bx + bw;
+                if !box_hits_solid_any(&self.level, &solids, nx, p.y, pw, ph) {
+                    p.x = nx;
+                }
+                p.vx = side_vx;
+                if p.on_ground || p.vy >= 0 {
+                    p.vy = -(up_vy / 2);
+                }
+                p.on_ground = false;
+                p.ground_slope = None;
+                p.riding_platform = None;
+                p.coyote = 0;
+                p.sprint_charge = 0;
+            }
+        }
+        self.sync_carried();
+    }
+
     /// Apply commands returned by a script hook. Returns `true` if `Command::NoBounce` was issued.
     fn apply_commands(
         &mut self,
         me_idx: usize,
         other_idx: Option<usize>,
+        bounce_ctx: Option<((i32, i32, i32, i32), Buttons)>,
         cmds: Vec<Command>,
         emitted: &mut Vec<String>,
     ) -> bool {
@@ -1753,6 +1904,27 @@ impl Game {
                         self.state.won_exit = Some(name);
                     }
                 }
+                Command::BouncePlayer {
+                    side_vx,
+                    up_vy,
+                    up_vy_held,
+                    down_vy,
+                } => {
+                    let (prev_pbox, buttons) = bounce_ctx.unwrap_or_else(|| {
+                        (
+                            (
+                                self.state.player.x,
+                                self.state.player.y,
+                                self.feel.player_w * SUB,
+                                self.player_h_sub(),
+                            ),
+                            self.state.prev_buttons,
+                        )
+                    });
+                    self.apply_bounce_player(
+                        me_idx, prev_pbox, buttons, side_vx, up_vy, up_vy_held, down_vy,
+                    );
+                }
             }
         }
         if picked_up {
@@ -1786,6 +1958,18 @@ impl Game {
         scripts: &dyn ScriptBackend,
         emitted: &mut Vec<String>,
     ) -> bool {
+        self.run_hook_with_ctx(i, hook, None, world, scripts, emitted)
+    }
+
+    fn run_hook_with_ctx(
+        &mut self,
+        i: usize,
+        hook: &Hook,
+        bounce_ctx: Option<((i32, i32, i32, i32), Buttons)>,
+        world: &Arc<dyn WorldQuery>,
+        scripts: &dyn ScriptBackend,
+        emitted: &mut Vec<String>,
+    ) -> bool {
         if self.state.entities[i].vars.contains_key(REMOVED) {
             return false;
         }
@@ -1798,7 +1982,7 @@ impl Game {
             other: None,
         };
         match scripts.call(&script_id, hook, &input, world.clone()) {
-            Ok(cmds) => self.apply_commands(i, None, cmds, emitted),
+            Ok(cmds) => self.apply_commands(i, None, bounce_ctx, cmds, emitted),
             Err(msg) => {
                 self.push_script_error(i, &script_id, hook, &msg);
                 false
@@ -1894,7 +2078,7 @@ impl Game {
         for (me_idx, other_idx, script_id, res) in results {
             match res {
                 Ok(cmds) => {
-                    self.apply_commands(me_idx, Some(other_idx), cmds, &mut emitted);
+                    self.apply_commands(me_idx, Some(other_idx), None, cmds, &mut emitted);
                 }
                 Err(msg) => self.push_script_error(me_idx, &script_id, &Hook::Collide, &msg),
             }
@@ -1908,11 +2092,12 @@ impl Game {
     fn interact(
         &mut self,
         b: Buttons,
-        prev_bottom: i32,
+        prev_pbox: (i32, i32, i32, i32),
         world: &Arc<dyn WorldQuery>,
         scripts: &dyn ScriptBackend,
     ) {
-        let pbox = (
+        let prev_bottom = prev_pbox.1 + prev_pbox.3;
+        let mut pbox = (
             self.state.player.x,
             self.state.player.y,
             self.feel.player_w * SUB,
@@ -1957,7 +2142,14 @@ impl Game {
             // A stomp: falling, and the player's feet were above the enemy's upper half.
             if stompable && self.state.player.vy > 0 && prev_bottom <= ebox.1 + ebox.3 / 2 {
                 let no_bounce = if scripts.has_handler(&script_id, &Hook::Stomp) {
-                    let nb = self.run_hook(i, &Hook::Stomp, world, scripts, &mut emitted);
+                    let nb = self.run_hook_with_ctx(
+                        i,
+                        &Hook::Stomp,
+                        Some((prev_pbox, b)),
+                        world,
+                        scripts,
+                        &mut emitted,
+                    );
                     if self.state.status != Status::Playing {
                         break;
                     }
@@ -1972,10 +2164,24 @@ impl Game {
                 }
             } else if !stomped {
                 if scripts.has_handler(&script_id, &Hook::Touch) {
-                    self.run_hook(i, &Hook::Touch, world, scripts, &mut emitted);
+                    self.run_hook_with_ctx(
+                        i,
+                        &Hook::Touch,
+                        Some((prev_pbox, b)),
+                        world,
+                        scripts,
+                        &mut emitted,
+                    );
                     if self.state.status != Status::Playing {
                         break;
                     }
+                    // Refresh player box in case Touch displaced/bounced the player.
+                    pbox = (
+                        self.state.player.x,
+                        self.state.player.y,
+                        self.feel.player_w * SUB,
+                        self.player_h_sub(),
+                    );
                 } else if harmful {
                     self.state.status = Status::Dead;
                     break;

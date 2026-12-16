@@ -74,6 +74,10 @@
                 track: true,
             )),
         ),
+        // Visible bouncer offering a spring boost onto the opening timber canopy
+        (kind: "bouncer", x: Some(29), y: Some(12)),
+        // Hidden bouncer above the mid chasm
+        (kind: "hidden_bouncer", x: Some(51), y: Some(9)),
     ],
     rows: [
         "................................................................................................................",
