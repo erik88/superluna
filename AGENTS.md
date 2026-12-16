@@ -29,3 +29,10 @@ Read `README.md` first. It covers the layout, commands and the originality rules
 - `scripts/doctor.sh` reports what this machine can do (build, play, web, push) and how to fix
   what's missing. Run `scripts/doctor.sh build web` before `scripts/ci.sh` on a new machine.
 - Script errors fail CI. Scripts read top-level constants as `global::NAME`.
+
+## Art direction
+- Aim for a warm, classic 16-bit SNES storybook pixel-art style.
+- Use pure black / heavy dark contours sparingly — especially on sprites, props, and secondary
+  visuals (such as platform guide tracks and background decorations). Prefer softer colored or
+  muted tonal outlines, selective shading, and lower contrast for guide/background elements so
+  playable terrain and actors stay readable without harsh ink borders.

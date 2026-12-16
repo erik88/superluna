@@ -403,17 +403,25 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
 
     for e in &s.entities {
         let def = &game.level.defs[&e.kind];
+        let ew = game.entity_w_px(e);
         let ex = e.x.div_euclid(SUB) - cx;
         let ey = e.y.div_euclid(SUB) - cy;
         let col = match e.kind.as_str() {
             "walker" => [191, 77, 64],
             "hopper" => [115, 64, 153],
             "roller" => [46, 134, 152],
+            "bird" => [204, 46, 69],
+            "stone" => [124, 132, 146],
+            "falling_platform" => [138, 152, 170],
+            "shudder_platform" => [186, 124, 64],
+            "moving_platform" => [216, 168, 84],
             _ => [255, 0, 255],
         };
-        fill_rect(&mut buf, ex, ey, def.w, def.h, col);
-        fill_rect(&mut buf, ex + 3, ey + 3, 2, 2, WHITE);
-        fill_rect(&mut buf, ex + def.w - 5, ey + 3, 2, 2, WHITE);
+        fill_rect(&mut buf, ex, ey, ew, def.h, col);
+        if !def.platform {
+            fill_rect(&mut buf, ex + 3, ey + 3, 2, 2, WHITE);
+            fill_rect(&mut buf, ex + ew - 5, ey + 3, 2, 2, WHITE);
+        }
     }
 
     let p = &s.player;

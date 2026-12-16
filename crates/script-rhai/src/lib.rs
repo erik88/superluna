@@ -6,13 +6,15 @@
 //!   `center_x`, `center_y`, `w`, `h`; `player_x`, `player_y` (player centre).
 //! - Reads (sub-pixels, 256 per pixel): `x`, `y`, `vx`, `vy`, `player_vx`, `player_vy`.
 //! - Reads: `id`, `kind`, `frame`, `on_ground`, `hit_wall_left`, `hit_wall_right`, `harmful`,
-//!   `solid`, `player_facing`, `player_run`, `player_up`, `player_down`, `player_carrying`,
-//!   `is_carried`.
+//!   `solid`, `platform`, `player_standing`, `player_facing`, `player_run`, `player_up`,
+//!   `player_down`, `player_carrying`, `is_carried`.
 //! - Script state: `e.get_var("name")` (0 if unset), `e.set_var("name", value)`.
 //! - Commands: `e.set_vx(v)`, `e.set_vy(v)`, `e.emit("event")`, `e.remove()`, `e.remove_other()`,
 //!   `e.hurt_player()`, `e.carry()`, `e.no_bounce()`, `e.set_collect_coins(flag)`,
 //!   `e.win_exit("secret")`.
-//! - Queries: `e.solid_at(px, py)`, `e.floor_at(px, py)`, `e.rand(n)` (deterministic, 0..n).
+//! - Queries: `e.solid_at(px, py)`, `e.floor_at(px, py)`, `e.rand(n)` (deterministic, 0..n),
+//!   `e.path_len`, `e.path_mode` (0 ping-pong, 1 loop, 2 once), `e.path_speed`, `e.path_pause`,
+//!   `e.path_phase`, `e.path_x(dist)`, `e.path_y(dist)`.
 //!
 //! Handlers: `on_spawn(e)`, `on_tick(e)`, `on_stomp(e)`, `on_touch(e)`, `on_release(e)`,
 //! `on_collide(e, other)`, `on_event(e, name)`. All are optional. Top-level code runs before every
@@ -123,6 +125,8 @@ impl RhaiBackend {
         engine.register_get("hit_wall_right", |c: &mut Ctx| c.input.me.hit_wall_right);
         engine.register_get("harmful", |c: &mut Ctx| c.input.me.harmful);
         engine.register_get("solid", |c: &mut Ctx| c.input.me.solid);
+        engine.register_get("platform", |c: &mut Ctx| c.input.me.platform);
+        engine.register_get("player_standing", |c: &mut Ctx| c.input.me.player_standing);
         engine.register_get("player_x", |c: &mut Ctx| {
             let p = &c.input.player;
             i64::from(p.x.div_euclid(SUB) + p.w / 2)
@@ -144,6 +148,24 @@ impl RhaiBackend {
         });
         engine.register_get("is_carried", |c: &mut Ctx| {
             c.input.player.carrying == c.input.me.id
+        });
+        engine.register_get("has_path", |c: &mut Ctx| {
+            c.world.path_sample(c.input.me.id, 0).is_some()
+        });
+        engine.register_get("path_len", |c: &mut Ctx| {
+            i64::from(c.world.path_len(c.input.me.id))
+        });
+        engine.register_get("path_mode", |c: &mut Ctx| {
+            i64::from(c.world.path_mode(c.input.me.id))
+        });
+        engine.register_get("path_speed", |c: &mut Ctx| {
+            i64::from(c.world.path_speed(c.input.me.id))
+        });
+        engine.register_get("path_pause", |c: &mut Ctx| {
+            i64::from(c.world.path_pause(c.input.me.id))
+        });
+        engine.register_get("path_phase", |c: &mut Ctx| {
+            i64::from(c.world.path_phase(c.input.me.id))
         });
 
         engine.register_fn("get_var", |c: &mut Ctx, name: &str| {
@@ -202,6 +224,7 @@ impl RhaiBackend {
         engine.register_get("hit_wall_right", |o: &mut OtherEntity| o.0.hit_wall_right);
         engine.register_get("harmful", |o: &mut OtherEntity| o.0.harmful);
         engine.register_get("solid", |o: &mut OtherEntity| o.0.solid);
+        engine.register_get("platform", |o: &mut OtherEntity| o.0.platform);
         engine.register_fn("get_var", |o: &mut OtherEntity, name: &str| {
             o.0.vars.get(name).copied().unwrap_or(0)
         });
@@ -210,6 +233,16 @@ impl RhaiBackend {
         });
         engine.register_fn("floor_at", |c: &mut Ctx, px: i64, py: i64| {
             c.world.floor_at(to_i32(px), to_i32(py))
+        });
+        engine.register_fn("path_x", |c: &mut Ctx, dist: i64| {
+            c.world
+                .path_sample(c.input.me.id, to_i32(dist))
+                .map_or(i64::from(c.input.me.x), |(x, _)| i64::from(x))
+        });
+        engine.register_fn("path_y", |c: &mut Ctx, dist: i64| {
+            c.world
+                .path_sample(c.input.me.id, to_i32(dist))
+                .map_or(i64::from(c.input.me.y), |(_, y)| i64::from(y))
         });
         engine.register_fn("rand", |c: &mut Ctx, n: i64| {
             if n <= 0 {

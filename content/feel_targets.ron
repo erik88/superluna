@@ -122,4 +122,14 @@
     slope45_slide_flat_stop_frames: (38, 56),
     slope45_slide_flat_stop_px: (60, 88),
     slope45_slide_jump_height_px: (74, 90),
+
+    // 14. Falling platforms (immediate-drop slate & shudder-then-drop timber)
+    falling_platform_delay_frames: (0, 1),          // starts accelerating on the very next frame after landing
+    falling_platform_accel_subpx: (14, 28),         // ~0.055..0.109 px/f^2 gentle initial sink
+    falling_platform_max_fall_subpx: (640, 896),    // ~2.50..3.50 px/f terminal drop speed
+    falling_platform_drop_30f_px: (28, 46),         // drop distance 0.5 s after stepping on
+    shudder_platform_delay_frames: (18, 32),        // ~0.30..0.53 s warning shake before drop
+    shudder_platform_accel_subpx: (36, 60),         // ~0.141..0.234 px/f^2 brisk drop acceleration
+    shudder_platform_max_fall_subpx: (896, 1152),   // ~3.50..4.50 px/f terminal drop speed
+    shudder_platform_drop_20f_px: (30, 50),         // drop distance 20 frames after drop starts
 )

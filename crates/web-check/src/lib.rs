@@ -22,7 +22,7 @@ const REPLAYS: [&str; 4] = [
     include_str!("../../../content/levels/meadow-secret.replay"),
     include_str!("../../../content/levels/moonlit-1.replay"),
 ];
-const SCRIPTS: [(&str, &str); 4] = [
+const SCRIPTS: [(&str, &str); 8] = [
     (
         "walker",
         include_str!("../../../content/scripts/walker.rhai"),
@@ -36,6 +36,19 @@ const SCRIPTS: [(&str, &str); 4] = [
         include_str!("../../../content/scripts/roller.rhai"),
     ),
     ("stone", include_str!("../../../content/scripts/stone.rhai")),
+    ("bird", include_str!("../../../content/scripts/bird.rhai")),
+    (
+        "falling_platform",
+        include_str!("../../../content/scripts/falling_platform.rhai"),
+    ),
+    (
+        "shudder_platform",
+        include_str!("../../../content/scripts/shudder_platform.rhai"),
+    ),
+    (
+        "moving_platform",
+        include_str!("../../../content/scripts/moving_platform.rhai"),
+    ),
 ];
 
 /// Number of embedded replays that pass, or -1 if the content fails to load.

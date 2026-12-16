@@ -111,7 +111,13 @@ pub fn ascii_view(game: &Game) -> Vec<String> {
     };
     for e in &s.entities {
         let def = &game.level.defs[&e.kind];
-        mark(e.x, e.y, def.w, def.h, e.kind.chars().next().unwrap_or('?'));
+        mark(
+            e.x,
+            e.y,
+            game.entity_w_px(e),
+            def.h,
+            e.kind.chars().next().unwrap_or('?'),
+        );
     }
     let p = &s.player;
     mark(p.x, p.y, game.feel.player_w, game.player_h_px(), '@');

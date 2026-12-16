@@ -1,3 +1,4 @@
+use crate::level::spawn_pos_sub;
 use crate::{
     Buttons, CoinKind, EXIT_NORMAL, EXIT_SECRET, Feel, FloorSurface, Level, SCREEN_H, SCREEN_W,
     SlopeKind, TILE, Tile, fnv1a,
@@ -46,6 +47,9 @@ pub struct Player {
     /// Slope tile currently beneath the player's feet while grounded, if any.
     #[serde(default)]
     pub ground_slope: Option<SlopeKind>,
+    /// Platform entity id the player is currently standing on, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub riding_platform: Option<u32>,
 }
 
 impl Player {
@@ -71,6 +75,12 @@ pub struct Entity {
     /// Whether this entity currently collects coins for the player (e.g. a thrown block or kicked shell).
     #[serde(default)]
     pub collects_coins: bool,
+    /// Optional per-instance hitbox width override in pixels (defaults to `def.w`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w_override: Option<i32>,
+    /// Platform entity id this entity is currently standing on, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub riding_platform: Option<u32>,
 }
 
 /// Everything that changes during play. Serializable: this *is* a save state.
@@ -132,12 +142,73 @@ pub struct Game {
     pub state: State,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PlatformBox {
+    id: u32,
+    x: i32,
+    y: i32,
+    prev_y: i32,
+    w: i32,
+    h: i32,
+}
+
+/// World query wrapper that includes dynamic one-way platforms in `floor_at`, so walking enemies
+/// can patrol across moving and falling platforms and turn around cleanly at their edges.
+struct SimWorldQuery {
+    level: Arc<Level>,
+    platforms: Arc<[(i32, i32, i32, i32)]>,
+}
+
+impl WorldQuery for SimWorldQuery {
+    fn solid_at(&self, px: i32, py: i32) -> bool {
+        self.level.solid_at(px, py)
+    }
+
+    fn floor_at(&self, px: i32, py: i32) -> bool {
+        if self.level.floor_at(px, py) {
+            return true;
+        }
+        self.platforms.iter().any(|&(x, y, w, h)| {
+            let left = x.div_euclid(SUB);
+            let right = (x + w - 1).div_euclid(SUB);
+            let top = y.div_euclid(SUB);
+            let bottom = (y + h - 1).div_euclid(SUB);
+            px >= left && px <= right && py >= top && py <= bottom
+        })
+    }
+
+    fn path_len(&self, entity_id: u32) -> i32 {
+        self.level.path_len(entity_id)
+    }
+
+    fn path_mode(&self, entity_id: u32) -> i32 {
+        self.level.path_mode(entity_id)
+    }
+
+    fn path_speed(&self, entity_id: u32) -> i32 {
+        self.level.path_speed(entity_id)
+    }
+
+    fn path_pause(&self, entity_id: u32) -> i32 {
+        self.level.path_pause(entity_id)
+    }
+
+    fn path_phase(&self, entity_id: u32) -> i32 {
+        self.level.path_phase(entity_id)
+    }
+
+    fn path_sample(&self, entity_id: u32, dist_sub: i32) -> Option<(i32, i32)> {
+        self.level.path_sample(entity_id, dist_sub)
+    }
+}
+
 #[derive(Default)]
 struct Contacts {
     ground: bool,
     left: bool,
     right: bool,
     slope: Option<SlopeKind>,
+    platform: Option<u32>,
 }
 
 /// Unclamped slope surface Y (sub-pixels) at world sub-pixel X, for one-way plane side checks.
@@ -154,12 +225,13 @@ fn slope_plane_y(col: i32, row: i32, kind: SlopeKind, world_x: i32) -> i32 {
     }
 }
 
-/// Move a box through the level one axis at a time, supporting solid and semi-solid slopes.
-/// Speeds must stay below one tile per frame.
+/// Move a box through the level one axis at a time, supporting solid and semi-solid slopes
+/// and dynamic one-way platforms. Speeds must stay below one tile per frame.
 #[allow(clippy::too_many_arguments)]
 fn move_body(
     level: &Level,
     solids: &[(i32, i32, i32, i32)],
+    platforms: &[PlatformBox],
     x: &mut i32,
     y: &mut i32,
     w: i32,
@@ -168,6 +240,7 @@ fn move_body(
     vy: &mut i32,
     was_on_ground: bool,
     prev_slope: Option<SlopeKind>,
+    prev_riding: Option<u32>,
 ) -> Contacts {
     let mut c = Contacts::default();
     let rows = |y: i32| y.div_euclid(TILE)..=(y + h - 1).div_euclid(TILE);
@@ -402,6 +475,32 @@ fn move_body(
                 *vy = 0;
                 c.ground = true;
                 c.slope = None;
+                c.platform = None;
+            }
+        }
+        // Dynamic one-way platforms (moving and falling platforms).
+        for plat in platforms {
+            if *x >= plat.x + plat.w || plat.x >= *x + w {
+                continue;
+            }
+            let ref_top = if prev_riding == Some(plat.id) {
+                plat.y
+            } else {
+                plat.prev_y
+            };
+            if orig_y + h <= ref_top && ny + h >= plat.y {
+                let cand_y = plat.y - h;
+                // Avoid pushing a body up into a solid ceiling when caught by a rising platform.
+                if cand_y < orig_y
+                    && box_hits_solid_any(level, solids, *x, cand_y, w, orig_y - cand_y)
+                {
+                    continue;
+                }
+                ny = cand_y;
+                *vy = 0;
+                c.ground = true;
+                c.slope = None;
+                c.platform = Some(plat.id);
             }
         }
         *y = ny;
@@ -420,6 +519,126 @@ fn move_body(
         *y = ny;
     }
     c
+}
+
+/// Translate a rider standing on a moving/falling platform by `(dx, dy)`, clamping against solid
+/// walls, solid ceilings, and floors so a platform never embeds a rider into geometry.
+#[allow(clippy::too_many_arguments)]
+fn carry_rider(
+    level: &Level,
+    solids: &[(i32, i32, i32, i32)],
+    x: &mut i32,
+    y: &mut i32,
+    w: i32,
+    h: i32,
+    dx: i32,
+    dy: i32,
+) {
+    if dx != 0 {
+        let orig_x = *x;
+        let orig_y = *y;
+        let rows = orig_y.div_euclid(TILE)..=(orig_y + h - 1).div_euclid(TILE);
+        let mut nx = orig_x + dx;
+        if dx > 0 {
+            let col = (nx + w - 1).div_euclid(TILE);
+            let blocked = rows.clone().any(|r| match level.tile(col, r) {
+                Tile::Solid => true,
+                Tile::Slope(kind) => {
+                    kind.crests_left()
+                        && orig_x + w <= col * TILE
+                        && orig_y + h > r * TILE
+                        && !level.has_slope_cresting_right(col - 1, r)
+                }
+                _ => false,
+            });
+            if blocked {
+                nx = col * TILE - w;
+            }
+            for &(bx, by, _bw, bh) in solids {
+                if orig_y < by + bh && by < orig_y + h && orig_x + w <= bx && nx + w > bx {
+                    nx = bx - w;
+                }
+            }
+        } else {
+            let col = nx.div_euclid(TILE);
+            let blocked = rows.clone().any(|r| match level.tile(col, r) {
+                Tile::Solid => true,
+                Tile::Slope(kind) => {
+                    kind.crests_right()
+                        && orig_x >= (col + 1) * TILE
+                        && orig_y + h > r * TILE
+                        && !level.has_slope_cresting_left(col + 1, r)
+                }
+                _ => false,
+            });
+            if blocked {
+                nx = (col + 1) * TILE;
+            }
+            for &(bx, by, bw, bh) in solids {
+                if orig_y < by + bh && by < orig_y + h && orig_x >= bx + bw && nx < bx + bw {
+                    nx = bx + bw;
+                }
+            }
+        }
+        *x = nx;
+    }
+
+    if dy < 0 {
+        let orig_y = *y;
+        let mut ny = orig_y + dy;
+        let cols = (*x).div_euclid(TILE)..=(*x + w - 1).div_euclid(TILE);
+        let row = ny.div_euclid(TILE);
+        if cols.clone().any(|col| level.tile(col, row) == Tile::Solid) {
+            ny = (row + 1) * TILE;
+        }
+        for &(bx, by, bw, bh) in solids {
+            if *x < bx + bw && bx < *x + w && orig_y >= by + bh && ny < by + bh {
+                ny = by + bh;
+            }
+        }
+        *y = ny;
+    } else if dy > 0 {
+        let orig_y = *y;
+        let mut ny = orig_y + dy;
+        let cols = (*x).div_euclid(TILE)..=(*x + w - 1).div_euclid(TILE);
+        let old_bottom = orig_y + h;
+        let new_bottom = ny + h;
+        let r_min = old_bottom.div_euclid(TILE);
+        let r_max = (new_bottom - 1).div_euclid(TILE);
+        for r in r_min..=r_max {
+            let top = r * TILE;
+            if old_bottom <= top && new_bottom >= top {
+                let has_floor = cols.clone().any(|col| {
+                    matches!(level.tile(col, r), Tile::Solid | Tile::Platform)
+                        || level.has_semisolid_top(col, r)
+                });
+                if has_floor && top - h < ny {
+                    ny = top - h;
+                }
+            }
+        }
+        let foot_x = *x + w / 2;
+        let foot_col = foot_x.div_euclid(TILE);
+        let foot_lx = foot_x.rem_euclid(TILE);
+        let sr_min = old_bottom.div_euclid(TILE);
+        let sr_max = new_bottom.div_euclid(TILE);
+        for r in sr_min..=sr_max {
+            level.for_each_surface_at(foot_col, r, |surf| {
+                if let FloorSurface::Slope { kind, .. } = surf {
+                    let sy = r * TILE + kind.surface_offset(foot_lx);
+                    if old_bottom <= sy + 2 * SUB && new_bottom >= sy && sy - h < ny {
+                        ny = sy - h;
+                    }
+                }
+            });
+        }
+        for &(bx, by, bw, _bh) in solids {
+            if *x < bx + bw && bx < *x + w && old_bottom <= by && ny + h >= by {
+                ny = by - h;
+            }
+        }
+        *y = ny;
+    }
 }
 
 fn approach(v: i32, target: i32, step: i32) -> i32 {
@@ -545,25 +764,34 @@ impl Game {
             crouching: false,
             sliding: false,
             ground_slope: None,
+            riding_platform: None,
         };
         let entities = level
             .spawns
             .iter()
             .enumerate()
-            .map(|(i, (kind, col, row))| {
-                let def = &level.defs[kind];
+            .map(|(i, spawn)| {
+                let def = &level.defs[&spawn.kind];
+                let w_px = spawn.width_px.unwrap_or(def.w);
+                let (x, y) = if let Some(path) = &spawn.path {
+                    path.sample(path.phase_sub)
+                } else {
+                    spawn_pos_sub(spawn.col, spawn.row, w_px, def.h, def.platform)
+                };
                 Entity {
                     id: i as u32 + 1,
-                    kind: kind.clone(),
-                    x: col * TILE + (TILE - def.w * SUB) / 2,
-                    y: (row + 1) * TILE - def.h * SUB,
+                    kind: spawn.kind.clone(),
+                    x,
+                    y,
                     vx: 0,
                     vy: 0,
                     on_ground: false,
                     hit_wall_left: false,
                     hit_wall_right: false,
-                    vars: BTreeMap::new(),
+                    vars: spawn.vars.clone(),
                     collects_coins: false,
+                    w_override: spawn.width_px,
+                    riding_platform: None,
                 }
             })
             .collect();
@@ -593,8 +821,9 @@ impl Game {
         game.state.cam_x = cx;
         game.state.cam_y = cy;
         let mut events = Vec::new();
+        let world: Arc<dyn WorldQuery> = game.level.clone();
         for i in 0..game.state.entities.len() {
-            game.run_hook(i, &Hook::Spawn, scripts, &mut events);
+            game.run_hook(i, &Hook::Spawn, &world, scripts, &mut events);
         }
         game.state
             .entities
@@ -623,6 +852,16 @@ impl Game {
         self.player_h_px() * SUB
     }
 
+    /// Effective hitbox width in pixels for an entity (accounting for per-instance width overrides).
+    pub fn entity_w_px(&self, e: &Entity) -> i32 {
+        e.w_override.unwrap_or_else(|| self.level.defs[&e.kind].w)
+    }
+
+    /// Effective hitbox width in sub-pixels for an entity.
+    pub fn entity_w_sub(&self, e: &Entity) -> i32 {
+        self.entity_w_px(e) * SUB
+    }
+
     /// Which Moon Coin slots in `self.level` were collected in this run (ordered by slot index).
     pub fn collected_moon_coin_slots(&self) -> Vec<bool> {
         self.level
@@ -637,22 +876,246 @@ impl Game {
         if self.state.status != Status::Playing {
             return;
         }
+        let incoming = std::mem::take(&mut self.state.pending_events);
+        let mut emitted = Vec::new();
+        let platforms = self.step_platforms(&incoming, scripts, &mut emitted);
+        let world: Arc<dyn WorldQuery> = if platforms.is_empty() {
+            self.level.clone()
+        } else {
+            let rects: Arc<[(i32, i32, i32, i32)]> = platforms
+                .iter()
+                .map(|p| (p.x, p.y, p.w, p.h))
+                .collect::<Vec<_>>()
+                .into();
+            Arc::new(SimWorldQuery {
+                level: self.level.clone(),
+                platforms: rects,
+            })
+        };
         let prev_bottom = self.state.player.y + self.player_h_sub();
-        self.step_player(buttons);
+        self.step_player(buttons, &platforms);
         self.state.prev_buttons = buttons;
-        let carry_events = self.step_carry(buttons, scripts);
-        self.step_entities(scripts);
+        let carry_events = self.step_carry(buttons, &world, scripts);
+        self.step_entities(&incoming, &platforms, &world, scripts, &mut emitted);
         if !carry_events.is_empty() {
-            self.state.pending_events.extend(carry_events);
+            emitted.extend(carry_events);
         }
-        self.interact_entities(scripts);
+        self.state.pending_events = emitted;
+        self.interact_entities(&world, scripts);
         if self.state.status == Status::Playing {
-            self.interact(buttons, prev_bottom, scripts);
+            self.interact(buttons, prev_bottom, &world, scripts);
             self.collect_coins();
         }
         self.check_status();
         self.step_camera();
         self.state.frame += 1;
+    }
+
+    /// Step all dynamic one-way platforms first, then carry riders (the player and grounded
+    /// non-platform entities, plus anyone riding a carried solid block) smoothly by each
+    /// platform's frame displacement.
+    fn step_platforms(
+        &mut self,
+        incoming: &[String],
+        scripts: &dyn ScriptBackend,
+        emitted: &mut Vec<String>,
+    ) -> Vec<PlatformBox> {
+        let has_platforms = self
+            .state
+            .entities
+            .iter()
+            .any(|e| self.level.defs[&e.kind].platform);
+        if !has_platforms {
+            return Vec::new();
+        }
+
+        let level_world: Arc<dyn WorldQuery> = self.level.clone();
+        let mut platforms = Vec::new();
+        let is_spawn_frame = self.state.frame == 0;
+        let player_w = self.feel.player_w * SUB;
+        let player_h = self.player_h_sub();
+
+        for i in 0..self.state.entities.len() {
+            if !self.level.defs[&self.state.entities[i].kind].platform {
+                continue;
+            }
+            for ev in incoming {
+                self.run_hook(i, &Hook::Event(ev.clone()), &level_world, scripts, emitted);
+            }
+            self.run_hook(i, &Hook::Tick, &level_world, scripts, emitted);
+            if self.state.entities[i].vars.contains_key(REMOVED) {
+                continue;
+            }
+
+            let (plat_id, old_x, old_y, pw, ph, new_x, new_y, removed) = {
+                let e = &mut self.state.entities[i];
+                let def = &self.level.defs[&e.kind];
+                let pw = e.w_override.unwrap_or(def.w) * SUB;
+                let ph = def.h * SUB;
+                let ox = e.x;
+                let oy = e.y;
+                e.x += e.vx;
+                e.y += e.vy;
+                e.on_ground = false;
+                e.hit_wall_left = false;
+                e.hit_wall_right = false;
+                let off_bottom = e.y > self.level.height_px() * SUB;
+                if off_bottom {
+                    e.vars.insert(REMOVED.into(), 1);
+                }
+                (e.id, ox, oy, pw, ph, e.x, e.y, off_bottom)
+            };
+
+            let dx = new_x - old_x;
+            let dy = new_y - old_y;
+
+            if dx != 0 || dy != 0 {
+                // 1. Carry solid entities riding this platform first (e.g. resting stone blocks),
+                //    recording their actual displacements for transitive riders standing on them.
+                let mut carried_solids: Vec<(u32, i32, i32, i32, i32, i32)> = Vec::new();
+                for j in 0..self.state.entities.len() {
+                    let e = &self.state.entities[j];
+                    if e.id == plat_id
+                        || self.state.player.carrying == Some(e.id)
+                        || e.vars.contains_key(REMOVED)
+                    {
+                        continue;
+                    }
+                    let def = &self.level.defs[&e.kind];
+                    if def.platform || !def.solid || !def.tile_collide {
+                        continue;
+                    }
+                    let ew = e.w_override.unwrap_or(def.w) * SUB;
+                    let eh = def.h * SUB;
+                    let spawn_flush = is_spawn_frame
+                        && e.vy == 0
+                        && e.y + eh == old_y
+                        && e.x < old_x + pw
+                        && old_x < e.x + ew;
+                    if e.riding_platform != Some(plat_id) && !spawn_flush {
+                        continue;
+                    }
+                    let solids = self.solid_entity_boxes(Some(e.id), false);
+                    let e = &mut self.state.entities[j];
+                    let sx0 = e.x;
+                    let sy0 = e.y;
+                    carry_rider(&self.level, &solids, &mut e.x, &mut e.y, ew, eh, dx, dy);
+                    if spawn_flush {
+                        e.riding_platform = Some(plat_id);
+                    }
+                    let sdx = e.x - sx0;
+                    let sdy = e.y - sy0;
+                    if sdx != 0 || sdy != 0 {
+                        carried_solids.push((e.id, sx0, sy0, ew, sdx, sdy));
+                    }
+                }
+
+                // 2. Carry the player if standing directly on this platform, or transitively on a
+                //    carried solid block.
+                let p_spawn_flush = is_spawn_frame
+                    && self.state.player.vy == 0
+                    && self.state.player.y + player_h == old_y
+                    && self.state.player.x < old_x + pw
+                    && old_x < self.state.player.x + player_w;
+                if self.state.player.riding_platform == Some(plat_id) || p_spawn_flush {
+                    let solids = self.solid_entity_boxes(None, false);
+                    let p = &mut self.state.player;
+                    carry_rider(
+                        &self.level,
+                        &solids,
+                        &mut p.x,
+                        &mut p.y,
+                        player_w,
+                        player_h,
+                        dx,
+                        dy,
+                    );
+                    if p_spawn_flush {
+                        p.riding_platform = Some(plat_id);
+                    }
+                } else if self.state.player.on_ground && self.state.player.riding_platform.is_none()
+                {
+                    let px = self.state.player.x;
+                    let pb = self.state.player.y + player_h;
+                    if let Some(&(sid, _, _, _, sdx, sdy)) =
+                        carried_solids.iter().find(|&&(_, sx0, sy0, sw, _, _)| {
+                            pb == sy0 && px < sx0 + sw && sx0 < px + player_w
+                        })
+                    {
+                        let solids = self.solid_entity_boxes(Some(sid), false);
+                        let p = &mut self.state.player;
+                        carry_rider(
+                            &self.level,
+                            &solids,
+                            &mut p.x,
+                            &mut p.y,
+                            player_w,
+                            player_h,
+                            sdx,
+                            sdy,
+                        );
+                    }
+                }
+
+                // 3. Carry non-solid grounded entities (walkers, rollers, hoppers, etc.) riding
+                //    this platform (or transitively on a carried solid block).
+                for j in 0..self.state.entities.len() {
+                    let e = &self.state.entities[j];
+                    if e.id == plat_id
+                        || self.state.player.carrying == Some(e.id)
+                        || e.vars.contains_key(REMOVED)
+                    {
+                        continue;
+                    }
+                    let def = &self.level.defs[&e.kind];
+                    if def.platform || def.solid || !def.tile_collide {
+                        continue;
+                    }
+                    let ew = e.w_override.unwrap_or(def.w) * SUB;
+                    let eh = def.h * SUB;
+                    let harmful = def.harmful;
+                    let spawn_flush = is_spawn_frame
+                        && e.vy == 0
+                        && e.y + eh == old_y
+                        && e.x < old_x + pw
+                        && old_x < e.x + ew;
+                    if e.riding_platform == Some(plat_id) || spawn_flush {
+                        let solids = self.solid_entity_boxes(Some(e.id), harmful);
+                        let e = &mut self.state.entities[j];
+                        carry_rider(&self.level, &solids, &mut e.x, &mut e.y, ew, eh, dx, dy);
+                        if spawn_flush {
+                            e.riding_platform = Some(plat_id);
+                        }
+                    } else if e.on_ground && e.riding_platform.is_none() {
+                        let ex = e.x;
+                        let eb = e.y + eh;
+                        if let Some(&(sid, _, _, _, sdx, sdy)) =
+                            carried_solids.iter().find(|&&(_, sx0, sy0, sw, _, _)| {
+                                eb == sy0 && ex < sx0 + sw && sx0 < ex + ew
+                            })
+                        {
+                            let solids = self.solid_entity_boxes(Some(sid), harmful);
+                            let e = &mut self.state.entities[j];
+                            carry_rider(&self.level, &solids, &mut e.x, &mut e.y, ew, eh, sdx, sdy);
+                        }
+                    }
+                }
+            }
+
+            if !removed {
+                platforms.push(PlatformBox {
+                    id: plat_id,
+                    x: new_x,
+                    y: new_y,
+                    prev_y: old_y,
+                    w: pw,
+                    h: ph,
+                });
+            }
+        }
+
+        self.retain_entities();
+        platforms
     }
 
     /// Solid entity hitboxes currently active in the world (excluding carried/removed entities).
@@ -679,12 +1142,12 @@ impl Game {
                 if only_at_rest && (e.vx != 0 || e.vy != 0 || !e.on_ground) {
                     return None;
                 }
-                Some((e.x, e.y, def.w * SUB, def.h * SUB))
+                Some((e.x, e.y, self.entity_w_sub(e), def.h * SUB))
             })
             .collect()
     }
 
-    fn step_player(&mut self, b: Buttons) {
+    fn step_player(&mut self, b: Buttons, platforms: &[PlatformBox]) {
         let solids = self.solid_entity_boxes(None, false);
         let f = &*self.feel;
         let p = &mut self.state.player;
@@ -907,6 +1370,7 @@ impl Game {
             p.coyote = 0;
             p.on_ground = false;
             p.ground_slope = None;
+            p.riding_platform = None;
         }
 
         // Gravity & terminal fall speed: holding jump gives lighter gravity and slightly lower
@@ -918,10 +1382,12 @@ impl Game {
 
         let was_on_ground = p.on_ground;
         let prev_slope = p.ground_slope;
+        let prev_riding = p.riding_platform;
         let (w, h) = (f.player_w * SUB, f.current_player_h(p.is_compact()) * SUB);
         let c = move_body(
             &self.level,
             &solids,
+            platforms,
             &mut p.x,
             &mut p.y,
             w,
@@ -930,9 +1396,11 @@ impl Game {
             &mut p.vy,
             was_on_ground,
             prev_slope,
+            prev_riding,
         );
         p.on_ground = c.ground;
         p.ground_slope = if c.ground { c.slope } else { None };
+        p.riding_platform = if c.ground { c.platform } else { None };
         if p.on_ground && !was_on_ground {
             // Immediate 0-frame crouch/slide transition on landing, keeping feet anchored.
             if p.sliding {
@@ -979,11 +1447,12 @@ impl Game {
             return;
         };
         let def = &self.level.defs[&e.kind];
+        let ew = e.w_override.unwrap_or(def.w) * SUB;
         let (x, y) = carry_pos(
             &self.state.player,
             self.feel.player_w * SUB,
             ph,
-            def.w * SUB,
+            ew,
             def.h * SUB,
             true,
         );
@@ -994,9 +1463,15 @@ impl Game {
         e.on_ground = false;
         e.hit_wall_left = false;
         e.hit_wall_right = false;
+        e.riding_platform = None;
     }
 
-    fn step_carry(&mut self, buttons: Buttons, scripts: &dyn ScriptBackend) -> Vec<String> {
+    fn step_carry(
+        &mut self,
+        buttons: Buttons,
+        world: &Arc<dyn WorldQuery>,
+        scripts: &dyn ScriptBackend,
+    ) -> Vec<String> {
         let Some(id) = self.state.player.carrying else {
             return Vec::new();
         };
@@ -1012,8 +1487,9 @@ impl Game {
         // Run button released: drop or kick the carried entity.
         let gentle = buttons.has(Buttons::DOWN);
         let (ew, eh, solid_entity) = {
-            let def = &self.level.defs[&self.state.entities[idx].kind];
-            (def.w * SUB, def.h * SUB, def.solid)
+            let e = &self.state.entities[idx];
+            let def = &self.level.defs[&e.kind];
+            (e.w_override.unwrap_or(def.w) * SUB, def.h * SUB, def.solid)
         };
         let solids = self.solid_entity_boxes(Some(id), false);
         let (rx, ry) = resolve_release_pos(
@@ -1038,10 +1514,11 @@ impl Game {
             e.on_ground = false;
             e.hit_wall_left = false;
             e.hit_wall_right = false;
+            e.riding_platform = None;
             e.collects_coins = !gentle;
         }
         let mut emitted = Vec::new();
-        self.run_hook(idx, &Hook::Release, scripts, &mut emitted);
+        self.run_hook(idx, &Hook::Release, world, scripts, &mut emitted);
         emitted
     }
 
@@ -1055,16 +1532,43 @@ impl Game {
             self.state.player.carrying = None;
             self.state.player.carry_turn = 0;
         }
+        if let Some(pid) = self.state.player.riding_platform
+            && !self.state.entities.iter().any(|e| e.id == pid)
+        {
+            self.state.player.riding_platform = None;
+        }
+        let alive_platforms: Vec<u32> = self
+            .state
+            .entities
+            .iter()
+            .filter(|e| self.level.defs[&e.kind].platform)
+            .map(|e| e.id)
+            .collect();
+        for e in &mut self.state.entities {
+            if let Some(pid) = e.riding_platform
+                && !alive_platforms.contains(&pid)
+            {
+                e.riding_platform = None;
+            }
+        }
     }
 
-    fn step_entities(&mut self, scripts: &dyn ScriptBackend) {
-        let incoming = std::mem::take(&mut self.state.pending_events);
-        let mut emitted = Vec::new();
+    fn step_entities(
+        &mut self,
+        incoming: &[String],
+        platforms: &[PlatformBox],
+        world: &Arc<dyn WorldQuery>,
+        scripts: &dyn ScriptBackend,
+        emitted: &mut Vec<String>,
+    ) {
         for i in 0..self.state.entities.len() {
-            for ev in &incoming {
-                self.run_hook(i, &Hook::Event(ev.clone()), scripts, &mut emitted);
+            if self.level.defs[&self.state.entities[i].kind].platform {
+                continue;
             }
-            self.run_hook(i, &Hook::Tick, scripts, &mut emitted);
+            for ev in incoming {
+                self.run_hook(i, &Hook::Event(ev.clone()), world, scripts, emitted);
+            }
+            self.run_hook(i, &Hook::Tick, world, scripts, emitted);
             if self.state.entities[i].vars.contains_key(REMOVED) {
                 continue;
             }
@@ -1072,19 +1576,36 @@ impl Game {
                 self.sync_carried();
                 continue;
             }
-            let (id, w, h, gravity, g_accel, max_fall, harmful) = {
+            let (id, w, h, gravity, g_accel, max_fall, harmful, tile_collide) = {
                 let e = &self.state.entities[i];
                 let def = &self.level.defs[&e.kind];
                 (
                     e.id,
-                    def.w * SUB,
+                    e.w_override.unwrap_or(def.w) * SUB,
                     def.h * SUB,
                     def.gravity,
                     def.gravity_accel.unwrap_or(self.feel.gravity),
                     def.max_fall.unwrap_or(self.feel.max_fall),
                     def.harmful,
+                    def.tile_collide,
                 )
             };
+            if !tile_collide {
+                let e = &mut self.state.entities[i];
+                if gravity {
+                    e.vy = (e.vy + g_accel).min(max_fall);
+                }
+                e.x += e.vx;
+                e.y += e.vy;
+                e.on_ground = false;
+                e.hit_wall_left = false;
+                e.hit_wall_right = false;
+                e.riding_platform = None;
+                if e.y > self.level.height_px() * SUB {
+                    e.vars.insert(REMOVED.into(), 1);
+                }
+                continue;
+            }
             // Harmful enemies stop/turn at resting solid blocks, while moving/thrown solid blocks
             // remain pass-through for enemies so they overlap and trigger `on_collide`.
             let solids = self.solid_entity_boxes(Some(id), harmful);
@@ -1093,10 +1614,11 @@ impl Game {
                 e.vy = (e.vy + g_accel).min(max_fall);
             }
             let was_on_ground = e.on_ground;
+            let prev_riding = e.riding_platform;
             let foot_x = e.x + w / 2;
             let foot_col = foot_x.div_euclid(TILE);
             let foot_row = (e.y + h - 1).div_euclid(TILE);
-            let prev_slope = if was_on_ground {
+            let prev_slope = if was_on_ground && prev_riding.is_none() {
                 let mut found = None;
                 for r in (foot_row - 1)..=(foot_row + 1) {
                     self.level.for_each_surface_at(foot_col, r, |surf| {
@@ -1112,6 +1634,7 @@ impl Game {
             let c = move_body(
                 &self.level,
                 &solids,
+                platforms,
                 &mut e.x,
                 &mut e.y,
                 w,
@@ -1120,16 +1643,17 @@ impl Game {
                 &mut e.vy,
                 was_on_ground,
                 prev_slope,
+                prev_riding,
             );
             e.on_ground = c.ground;
             e.hit_wall_left = c.left;
             e.hit_wall_right = c.right;
+            e.riding_platform = if c.ground { c.platform } else { None };
             if e.y > self.level.height_px() * SUB {
                 e.vars.insert(REMOVED.into(), 1);
             }
         }
         self.retain_entities();
-        self.state.pending_events = emitted;
     }
 
     fn entity_view(&self, i: usize) -> EntityView {
@@ -1140,7 +1664,7 @@ impl Game {
             kind: e.kind.clone(),
             x: e.x,
             y: e.y,
-            w: def.w,
+            w: e.w_override.unwrap_or(def.w),
             h: def.h,
             vx: e.vx,
             vy: e.vy,
@@ -1149,6 +1673,8 @@ impl Game {
             hit_wall_right: e.hit_wall_right,
             harmful: def.harmful,
             solid: def.solid,
+            platform: def.platform,
+            player_standing: self.state.player.riding_platform == Some(e.id),
             vars: e.vars.clone(),
         }
     }
@@ -1256,6 +1782,7 @@ impl Game {
         &mut self,
         i: usize,
         hook: &Hook,
+        world: &Arc<dyn WorldQuery>,
         scripts: &dyn ScriptBackend,
         emitted: &mut Vec<String>,
     ) -> bool {
@@ -1270,8 +1797,7 @@ impl Game {
             player: self.player_view(),
             other: None,
         };
-        let world: Arc<dyn WorldQuery> = self.level.clone();
-        match scripts.call(&script_id, hook, &input, world) {
+        match scripts.call(&script_id, hook, &input, world.clone()) {
             Ok(cmds) => self.apply_commands(i, None, cmds, emitted),
             Err(msg) => {
                 self.push_script_error(i, &script_id, hook, &msg);
@@ -1280,7 +1806,7 @@ impl Game {
         }
     }
 
-    fn interact_entities(&mut self, scripts: &dyn ScriptBackend) {
+    fn interact_entities(&mut self, world: &Arc<dyn WorldQuery>, scripts: &dyn ScriptBackend) {
         struct ActiveEntity {
             rect: (i32, i32, i32, i32),
             script: String,
@@ -1300,7 +1826,7 @@ impl Game {
                 }
                 let def = &self.level.defs[&e.kind];
                 Some(ActiveEntity {
-                    rect: (e.x, e.y, def.w * SUB, def.h * SUB),
+                    rect: (e.x, e.y, self.entity_w_sub(e), def.h * SUB),
                     has_collide: scripts.has_handler(&def.script, &Hook::Collide),
                     script: def.script.clone(),
                 })
@@ -1358,7 +1884,6 @@ impl Game {
             return;
         }
 
-        let world: Arc<dyn WorldQuery> = self.level.clone();
         let mut results = Vec::with_capacity(calls.len());
         for (me_idx, other_idx, script_id, input) in calls {
             let res = scripts.call(&script_id, &Hook::Collide, &input, world.clone());
@@ -1380,7 +1905,13 @@ impl Game {
         self.retain_entities();
     }
 
-    fn interact(&mut self, b: Buttons, prev_bottom: i32, scripts: &dyn ScriptBackend) {
+    fn interact(
+        &mut self,
+        b: Buttons,
+        prev_bottom: i32,
+        world: &Arc<dyn WorldQuery>,
+        scripts: &dyn ScriptBackend,
+    ) {
         let pbox = (
             self.state.player.x,
             self.state.player.y,
@@ -1398,7 +1929,7 @@ impl Game {
                 let e = &self.state.entities[i];
                 let def = &self.level.defs[&e.kind];
                 (
-                    (e.x, e.y, def.w * SUB, def.h * SUB),
+                    (e.x, e.y, self.entity_w_sub(e), def.h * SUB),
                     def.stompable,
                     def.harmful,
                     def.solid,
@@ -1426,7 +1957,7 @@ impl Game {
             // A stomp: falling, and the player's feet were above the enemy's upper half.
             if stompable && self.state.player.vy > 0 && prev_bottom <= ebox.1 + ebox.3 / 2 {
                 let no_bounce = if scripts.has_handler(&script_id, &Hook::Stomp) {
-                    let nb = self.run_hook(i, &Hook::Stomp, scripts, &mut emitted);
+                    let nb = self.run_hook(i, &Hook::Stomp, world, scripts, &mut emitted);
                     if self.state.status != Status::Playing {
                         break;
                     }
@@ -1441,7 +1972,7 @@ impl Game {
                 }
             } else if !stomped {
                 if scripts.has_handler(&script_id, &Hook::Touch) {
-                    self.run_hook(i, &Hook::Touch, scripts, &mut emitted);
+                    self.run_hook(i, &Hook::Touch, world, scripts, &mut emitted);
                     if self.state.status != Status::Playing {
                         break;
                     }
@@ -1480,7 +2011,7 @@ impl Game {
                 continue;
             }
             let def = &self.level.defs[&e.kind];
-            collectors.push((e.x, e.y, def.w * SUB, def.h * SUB));
+            collectors.push((e.x, e.y, self.entity_w_sub(e), def.h * SUB));
         }
         for (idx, coin) in self.level.coins.iter().enumerate() {
             if self.state.is_coin_collected(idx) {

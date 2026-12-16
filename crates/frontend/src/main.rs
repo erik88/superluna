@@ -22,8 +22,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use superluna_core::{
     Buttons, CoinKind, EXIT_NORMAL, EXIT_SECRET, Entity, Feel, Game, Level, OverworldEvent,
-    OverworldState, SCREEN_H, SCREEN_W, SUB, SemiSolidCell, SemiSolidSlope, SlopeKind, Status,
-    TILE_PX, Tile, WorldMap, WorldProgress, validate_worlds,
+    OverworldState, PathMode, SCREEN_H, SCREEN_W, SUB, SemiSolidCell, SemiSolidSlope, SlopeKind,
+    Status, TILE_PX, Tile, WorldMap, WorldProgress, validate_worlds,
 };
 use superluna_script_rhai::RhaiBackend;
 
@@ -44,7 +44,7 @@ mod embedded {
         include_str!("../../../content/worlds/sunlit-meadow.ron"),
         include_str!("../../../content/worlds/moonlit-ridge.ron"),
     ];
-    pub const SCRIPTS: [(&str, &str); 4] = [
+    pub const SCRIPTS: [(&str, &str); 8] = [
         (
             "walker",
             include_str!("../../../content/scripts/walker.rhai"),
@@ -58,6 +58,19 @@ mod embedded {
             include_str!("../../../content/scripts/roller.rhai"),
         ),
         ("stone", include_str!("../../../content/scripts/stone.rhai")),
+        ("bird", include_str!("../../../content/scripts/bird.rhai")),
+        (
+            "falling_platform",
+            include_str!("../../../content/scripts/falling_platform.rhai"),
+        ),
+        (
+            "shudder_platform",
+            include_str!("../../../content/scripts/shudder_platform.rhai"),
+        ),
+        (
+            "moving_platform",
+            include_str!("../../../content/scripts/moving_platform.rhai"),
+        ),
     ];
     pub const MUSIC: [(&str, &[u8]); 3] = [
         (
@@ -88,6 +101,7 @@ mod embedded {
     pub const SPRITE_HOPPER: &[u8] = include_bytes!("../../../content/sprites/hopper.png");
     pub const SPRITE_ROLLER: &[u8] = include_bytes!("../../../content/sprites/roller.png");
     pub const SPRITE_STONE: &[u8] = include_bytes!("../../../content/sprites/stone.png");
+    pub const SPRITE_BIRD: &[u8] = include_bytes!("../../../content/sprites/bird.png");
     pub const SPRITE_COINS: &[u8] = include_bytes!("../../../content/sprites/coins.png");
 }
 
@@ -105,6 +119,7 @@ pub(crate) struct Art {
     hopper: Texture2D,
     roller: Texture2D,
     stone: Texture2D,
+    bird: Texture2D,
     pub(crate) coins: Texture2D,
 }
 
@@ -147,6 +162,7 @@ impl Art {
             hopper: load_texture_asset("sprites/hopper.png", embedded::SPRITE_HOPPER),
             roller: load_texture_asset("sprites/roller.png", embedded::SPRITE_ROLLER),
             stone: load_texture_asset("sprites/stone.png", embedded::SPRITE_STONE),
+            bird: load_texture_asset("sprites/bird.png", embedded::SPRITE_BIRD),
             coins: load_texture_asset("sprites/coins.png", embedded::SPRITE_COINS),
         }
     }
@@ -159,6 +175,7 @@ const PLAYER_DEATH_SFX_VOLUME: f32 = 0.48;
 const GOAL_BELL_SFX_VOLUME: f32 = 0.56;
 const COIN_SFX_VOLUME: f32 = 0.34;
 const MOON_COIN_SFX_VOLUME: f32 = 0.48;
+const PLATFORM_SFX_VOLUME: f32 = 0.34;
 
 /// Ascending major-pentatonic frequencies (Hz) for consecutive rolling-shell combo kills.
 const KNOCK_COMBO_FREQS: [f32; 8] = [
@@ -193,6 +210,116 @@ pub(crate) fn pcm_to_wav(sample_rate: u32, pcm: &[i16]) -> Vec<u8> {
         wav.extend_from_slice(&s.to_le_bytes());
     }
     wav
+}
+
+/// Synthesize a crisp, light stone click-drop when an immediate-drop platform releases.
+fn synthesize_platform_drop_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.12;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        let freq = 230.0 * (-t * 14.0).exp() + 88.0;
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let attack = (t / 0.002).min(1.0);
+        let env = attack * (1.0 - u).powf(1.9);
+        let body = phase.sin() * 0.72 + (phase * 2.0).sin() * 0.28;
+        let click = if t < 0.012 {
+            (std::f32::consts::TAU * 620.0 * t).sin() * (1.0 - t / 0.012) * 0.30
+        } else {
+            0.0
+        };
+        let sample = (body * env * 0.58 + click).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a wooden creak/rattle when a shudder platform starts shaking.
+fn synthesize_platform_shudder_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.16;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        // Three quick hollow wooden taps.
+        let pulse = ((t * 28.0 * std::f32::consts::TAU).sin() * 0.5 + 0.5).powf(1.4);
+        let freq = 340.0 - 95.0 * u;
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let attack = (t / 0.003).min(1.0);
+        let env = attack * (1.0 - u).powf(1.3) * (0.45 + 0.55 * pulse);
+        let body = phase.sin() * 0.64 + (phase * 2.5).sin() * 0.26 + (phase * 4.0).sin() * 0.10;
+        let sample = (body * env * 0.56).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+#[derive(Clone, Copy)]
+enum PlatformSfx {
+    Drop,
+    Shudder,
+}
+
+/// Watches falling & shuddering platforms for state transitions to play tactile SFX.
+struct PlatformFx {
+    prev_states: BTreeMap<u32, i64>,
+}
+
+impl PlatformFx {
+    fn new(game: &Game) -> Self {
+        let mut fx = Self {
+            prev_states: BTreeMap::new(),
+        };
+        fx.reset(game);
+        fx
+    }
+
+    fn reset(&mut self, game: &Game) {
+        self.prev_states.clear();
+        for e in &game.state.entities {
+            if matches!(e.kind.as_str(), "falling_platform" | "shudder_platform") {
+                self.prev_states
+                    .insert(e.id, e.vars.get("state").copied().unwrap_or(0));
+            }
+        }
+    }
+
+    fn step(&mut self, game: &Game) -> Option<PlatformSfx> {
+        let mut sfx = None;
+        let mut next = BTreeMap::new();
+        for e in &game.state.entities {
+            match e.kind.as_str() {
+                "falling_platform" => {
+                    let st = e.vars.get("state").copied().unwrap_or(0);
+                    let prev = self.prev_states.get(&e.id).copied().unwrap_or(0);
+                    if prev == 0 && st == 1 {
+                        sfx = Some(PlatformSfx::Drop);
+                    }
+                    next.insert(e.id, st);
+                }
+                "shudder_platform" => {
+                    let st = e.vars.get("state").copied().unwrap_or(0);
+                    let prev = self.prev_states.get(&e.id).copied().unwrap_or(0);
+                    if prev == 0 && st == 1 {
+                        sfx = Some(PlatformSfx::Shudder);
+                    } else if prev == 1 && st == 2 && sfx.is_none() {
+                        sfx = Some(PlatformSfx::Drop);
+                    }
+                    next.insert(e.id, st);
+                }
+                _ => {}
+            }
+        }
+        self.prev_states = next;
+        sfx
+    }
 }
 
 /// Synthesize a short, light 16-bit flick/pop when releasing or kicking a shell.
@@ -931,6 +1058,7 @@ enum EnemySprite {
     Walker,
     Hopper,
     Roller,
+    Bird,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1034,6 +1162,29 @@ fn is_carried_roller_entity(e: &Entity) -> bool {
     e.kind == "roller" && e.vars.get("state").copied().unwrap_or(0) == 3
 }
 
+fn bird_anim(frame: u64, e: &Entity) -> (f32, bool) {
+    let facing_left = if e.vx != 0 {
+        e.vx < 0
+    } else {
+        e.vars.get("facing").copied().unwrap_or(-1) < 0
+    };
+    let f = if e.vy > 64 {
+        // Sleek swept-back swoop/dive pose while descending briskly.
+        3.0
+    } else {
+        // Buoyant 4-step wingbeat cycle; beats slightly faster when climbing or hovering.
+        const FLAP: [f32; 4] = [0.0, 1.0, 2.0, 1.0];
+        let period = if e.vy < -48 || (e.vx == 0 && e.vy == 0) {
+            5
+        } else {
+            7
+        };
+        let phase = (frame + u64::from(e.id) * 5) / period;
+        FLAP[(phase as usize) % FLAP.len()]
+    };
+    (f, facing_left)
+}
+
 fn snapshot_entity(game: &Game, e: &Entity) -> EntitySnap {
     let s = &game.state;
     let def = &game.level.defs[&e.kind];
@@ -1089,6 +1240,10 @@ fn snapshot_entity(game: &Game, e: &Entity) -> EntitySnap {
                 }
             };
             (Some(EnemySprite::Roller), -2.0, -1.0, f, left)
+        }
+        "bird" => {
+            let (f, left) = bird_anim(s.frame, e);
+            (Some(EnemySprite::Bird), -2.0, -2.0, f, left)
         }
         _ => (None, 0.0, 0.0, 0.0, false),
     };
@@ -1156,6 +1311,7 @@ impl DefeatFx {
             .state
             .entities
             .iter()
+            .filter(|e| !game.level.defs[&e.kind].platform)
             .map(|e| snapshot_entity(game, e))
             .collect();
     }
@@ -1325,11 +1481,12 @@ impl DefeatFx {
         }
         self.particles.retain(|pt| pt.life > 0);
 
-        // Snapshot current entities to compare against previous frame.
+        // Snapshot current entities to compare against previous frame (skipping platforms).
         let curr: Vec<EntitySnap> = game
             .state
             .entities
             .iter()
+            .filter(|e| !game.level.defs[&e.kind].platform)
             .map(|e| snapshot_entity(game, e))
             .collect();
 
@@ -1506,6 +1663,7 @@ impl DefeatFx {
             EnemySprite::Walker => &art.walker,
             EnemySprite::Hopper => &art.hopper,
             EnemySprite::Roller => &art.roller,
+            EnemySprite::Bird => &art.bird,
         }
     }
 
@@ -2919,6 +3077,253 @@ fn draw_parallax_layer(tex: &Texture2D, scroll_x: i32, y: f32) {
     draw_texture(tex, (offset + w) as f32, y, WHITE);
 }
 
+fn plot_pixel_line(x0: i32, y0: i32, x1: i32, y1: i32, mut plot: impl FnMut(i32, i32, i32)) {
+    let mut x = x0;
+    let mut y = y0;
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    let mut step = 0;
+    loop {
+        plot(x, y, step);
+        if x == x1 && y == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+        step += 1;
+    }
+}
+
+/// Draw subtle 16-bit pixel-art rails/tracks (without harsh dark contours) for any path with `track: true`.
+fn draw_platform_tracks(game: &Game, cx: i32, cy: i32) {
+    let soft_shadow = Color::new(0.24, 0.30, 0.39, 0.34); // gentle tonal underside depth
+    let rail_mid = Color::new(0.44, 0.51, 0.60, 0.78); // muted slate rail
+    let rail_hi = Color::new(0.73, 0.80, 0.88, 0.82); // soft metallic glint
+    let peg_mid = Color::new(0.55, 0.48, 0.34, 0.85); // understated warm brass/iron peg
+    let peg_hi = Color::new(0.86, 0.77, 0.54, 0.88);
+
+    for spawn in &game.level.spawns {
+        let Some(baked) = &spawn.path else {
+            continue;
+        };
+        if !baked.track || baked.points_sub.len() < 2 {
+            continue;
+        }
+        let def = &game.level.defs[&spawn.kind];
+        let w_sub = spawn.width_px.unwrap_or(def.w) * SUB;
+        let h_sub = def.h * SUB;
+
+        let pts: Vec<(i32, i32)> = baked
+            .points_sub
+            .iter()
+            .map(|&(px, py)| {
+                (
+                    (px + w_sub / 2).div_euclid(SUB) - cx,
+                    (py + h_sub / 2).div_euclid(SUB) - cy,
+                )
+            })
+            .collect();
+
+        // Quick viewport cull against track bounding box.
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for &(px, py) in &pts {
+            min_x = min_x.min(px);
+            max_x = max_x.max(px);
+            min_y = min_y.min(py);
+            max_y = max_y.max(py);
+        }
+        if max_x < -8 || min_x > SCREEN_W + 8 || max_y < -8 || min_y > SCREEN_H + 8 {
+            continue;
+        }
+
+        // Pass 1: subtle 1 px soft drop shadow for legibility against bright sky without black contours.
+        for seg in pts.windows(2) {
+            plot_pixel_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1, |px, py, _| {
+                if (-2..=SCREEN_W + 2).contains(&px) && (-2..=SCREEN_H + 2).contains(&py) {
+                    draw_rectangle(px as f32, (py + 1) as f32, 1.0, 1.0, soft_shadow);
+                }
+            });
+        }
+        // Pass 2: slender muted rail line with gentle spaced glints.
+        for seg in pts.windows(2) {
+            plot_pixel_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1, |px, py, step| {
+                if (-2..=SCREEN_W + 2).contains(&px) && (-2..=SCREEN_H + 2).contains(&py) {
+                    let col = if step % 8 == 0 { rail_hi } else { rail_mid };
+                    draw_rectangle(px as f32, py as f32, 1.0, 1.0, col);
+                }
+            });
+        }
+
+        // Understated end-cap pegs for open paths (PingPong / Once).
+        if baked.mode != PathMode::Loop {
+            for &(ex, ey) in [&pts[0], pts.last().unwrap()] {
+                if (-4..=SCREEN_W + 4).contains(&ex) && (-4..=SCREEN_H + 4).contains(&ey) {
+                    let (fx, fy) = (ex as f32, ey as f32);
+                    draw_rectangle(fx - 1.0, fy, 3.0, 3.0, soft_shadow);
+                    draw_rectangle(fx - 1.0, fy - 1.0, 3.0, 3.0, peg_mid);
+                    draw_rectangle(fx - 1.0, fy - 1.0, 1.0, 1.0, peg_hi);
+                }
+            }
+        }
+    }
+}
+
+/// Immediate-drop slate/stone platform (variable width, 8 px tall).
+fn draw_falling_platform(x: f32, y: f32, w: i32, state: i64, frame: u64) {
+    let wf = w as f32;
+    let outline = Color::new(0.14, 0.17, 0.23, 1.0); // #242c3b
+    let rim_hi = Color::new(0.76, 0.82, 0.89, 1.0); // #c2d1e3
+    let rim_mid = Color::new(0.60, 0.67, 0.77, 1.0); // #99abc4
+    let body = Color::new(0.45, 0.52, 0.62, 1.0); // #73859e
+    let shadow = Color::new(0.28, 0.34, 0.44, 1.0); // #475770
+    let crack = Color::new(0.20, 0.25, 0.34, 1.0); // #334057
+
+    // Outer beveled stone frame.
+    draw_rectangle(x, y, wf, 8.0, outline);
+    draw_rectangle(x + 1.0, y + 1.0, (wf - 2.0).max(1.0), 6.0, body);
+    // Crisp moonlit top standable surface.
+    draw_rectangle(x + 1.0, y + 1.0, (wf - 2.0).max(1.0), 1.0, rim_hi);
+    draw_rectangle(x + 1.0, y + 2.0, (wf - 2.0).max(1.0), 1.0, rim_mid);
+    // Underside shadow bevel.
+    draw_rectangle(x + 1.0, y + 6.0, (wf - 2.0).max(1.0), 1.0, shadow);
+
+    // Carved stone block seams every 16 px.
+    let mut sx = 16;
+    while sx < w {
+        let fx = x + sx as f32;
+        draw_rectangle(fx - 1.0, y + 1.0, 1.0, 6.0, shadow);
+        draw_rectangle(fx, y + 2.0, 1.0, 4.0, rim_mid);
+        sx += 16;
+    }
+
+    // Center downward-drop chevron carving so players immediately read "drops when stepped on".
+    let mid = x + (wf * 0.5).floor();
+    draw_rectangle(mid - 3.0, y + 3.0, 2.0, 1.0, crack);
+    draw_rectangle(mid + 1.0, y + 3.0, 2.0, 1.0, crack);
+    draw_rectangle(mid - 2.0, y + 4.0, 4.0, 1.0, crack);
+    draw_rectangle(mid - 1.0, y + 5.0, 2.0, 1.0, crack);
+
+    // Subtle falling pebble motes trailing above when dropping.
+    if state == 1 {
+        let p0 = ((frame * 3) % 7) as f32;
+        let p1 = ((frame * 5 + 3) % 9) as f32;
+        draw_rectangle(x + 4.0, y - 2.0 - p0 * 0.6, 2.0, 2.0, rim_mid);
+        draw_rectangle(x + wf - 7.0, y - 3.0 - p1 * 0.5, 2.0, 1.0, rim_hi);
+    }
+}
+
+/// Shudder-then-drop wooden/timber platform (variable width, 8 px tall).
+fn draw_shudder_platform(x: f32, y: f32, w: i32, state: i64, timer: i64, frame: u64) {
+    let wf = w as f32;
+    let shake_x = if state == 1 {
+        let step = if timer <= 8 { 1 } else { 2 };
+        if (frame / step).is_multiple_of(2) {
+            -1.0
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    };
+    let bx = x + shake_x;
+
+    let outline = Color::new(0.22, 0.13, 0.08, 1.0); // #382114
+    let top_hi = Color::new(0.90, 0.69, 0.41, 1.0); // #e6b069
+    let wood_mid = Color::new(0.75, 0.50, 0.24, 1.0); // #bf803d
+    let wood_grain = Color::new(0.62, 0.39, 0.18, 1.0); // #9e632e
+    let shadow = Color::new(0.45, 0.26, 0.12, 1.0); // #73421f
+    let nail = Color::new(0.28, 0.32, 0.38, 1.0); // #475261
+    let nail_hi = Color::new(0.66, 0.72, 0.80, 1.0); // #a8b8cc
+
+    // Timber plank frame.
+    draw_rectangle(bx, y, wf, 8.0, outline);
+    draw_rectangle(bx + 1.0, y + 1.0, (wf - 2.0).max(1.0), 6.0, wood_mid);
+    // Warm sunlit top grain.
+    draw_rectangle(bx + 1.0, y + 1.0, (wf - 2.0).max(1.0), 2.0, top_hi);
+    // Plank underside shadow & horizontal wood grain accent.
+    draw_rectangle(bx + 1.0, y + 6.0, (wf - 2.0).max(1.0), 1.0, shadow);
+    draw_rectangle(bx + 3.0, y + 4.0, (wf - 6.0).max(1.0), 1.0, wood_grain);
+
+    // Individual timber board seams and iron nails every 16 px.
+    let mut sx = 0;
+    while sx < w {
+        let fx = bx + sx as f32;
+        if sx > 0 {
+            draw_rectangle(fx, y + 1.0, 1.0, 6.0, outline);
+        }
+        // Iron nail rivets near left/right of each board.
+        if sx + 3 < w {
+            draw_rectangle(fx + 2.0, y + 3.0, 2.0, 2.0, nail);
+            draw_rectangle(fx + 2.0, y + 3.0, 1.0, 1.0, nail_hi);
+        }
+        if sx + 13 < w {
+            draw_rectangle(fx + 12.0, y + 3.0, 2.0, 2.0, nail);
+            draw_rectangle(fx + 12.0, y + 3.0, 1.0, 1.0, nail_hi);
+        }
+        sx += 16;
+    }
+
+    // Tiny splinter chips fluttering below while shuddering.
+    if state == 1 {
+        let d0 = ((frame * 2) % 8) as f32;
+        let d1 = ((frame * 2 + 4) % 8) as f32;
+        draw_rectangle(bx + 6.0, y + 8.0 + d0, 2.0, 1.0, top_hi);
+        draw_rectangle(bx + wf - 9.0, y + 8.0 + d1, 2.0, 1.0, wood_mid);
+    }
+}
+
+/// Guided moving platform with brass-and-oak carriage deck and central rail-clamp hub.
+fn draw_moving_platform(x: f32, y: f32, w: i32, vx: i32, vy: i32, frame: u64) {
+    let wf = w as f32;
+    let outline = Color::new(0.12, 0.16, 0.24, 1.0); // #1f293d
+    let deck_hi = Color::new(0.95, 0.82, 0.52, 1.0); // #f2d185
+    let deck_mid = Color::new(0.79, 0.57, 0.28, 1.0); // #c99147
+    let deck_dark = Color::new(0.50, 0.33, 0.16, 1.0); // #805429
+    let steel = Color::new(0.42, 0.50, 0.60, 1.0); // #6b8099
+    let steel_hi = Color::new(0.72, 0.80, 0.88, 1.0); // #b8cce0
+    let brass = Color::new(0.92, 0.72, 0.29, 1.0); // #ebb84a
+
+    // Main carriage deck.
+    draw_rectangle(x, y, wf, 8.0, outline);
+    draw_rectangle(x + 1.0, y + 1.0, (wf - 2.0).max(1.0), 6.0, deck_mid);
+    draw_rectangle(x + 1.0, y + 1.0, (wf - 2.0).max(1.0), 2.0, deck_hi);
+    draw_rectangle(x + 1.0, y + 6.0, (wf - 2.0).max(1.0), 1.0, deck_dark);
+
+    // Riveted steel end-caps on left and right.
+    let cap_w = 4.0f32.min(wf * 0.25);
+    draw_rectangle(x + 1.0, y + 1.0, cap_w, 6.0, steel);
+    draw_rectangle(x + 1.0, y + 1.0, cap_w, 1.0, steel_hi);
+    draw_rectangle(x + 2.0, y + 3.0, 2.0, 2.0, brass);
+
+    draw_rectangle(x + wf - 1.0 - cap_w, y + 1.0, cap_w, 6.0, steel);
+    draw_rectangle(x + wf - 1.0 - cap_w, y + 1.0, cap_w, 1.0, steel_hi);
+    draw_rectangle(x + wf - 4.0, y + 3.0, 2.0, 2.0, brass);
+
+    // Central axle / rail-clamp hub (spins subtly while in motion).
+    let hub_x = x + (wf * 0.5).floor() - 3.0;
+    let hub_y = y + 2.0;
+    draw_rectangle(hub_x, hub_y, 6.0, 5.0, outline);
+    draw_rectangle(hub_x + 1.0, hub_y + 1.0, 4.0, 3.0, steel);
+    let moving = vx != 0 || vy != 0;
+    let pin_ox = if moving {
+        ((frame / 5) % 2) as f32
+    } else {
+        0.0
+    };
+    draw_rectangle(hub_x + 2.0 + pin_ox, hub_y + 2.0, 1.0, 1.0, brass);
+    draw_rectangle(hub_x + 2.0, hub_y + 1.0, 2.0, 1.0, steel_hi);
+}
+
 fn draw_entity(game: &Game, art: &Art, defeat_fx: &DefeatFx, e: &Entity, cx: i32, cy: i32) {
     let s = &game.state;
     let (x, y) = (
@@ -3027,12 +3432,38 @@ fn draw_entity(game: &Game, art: &Art, defeat_fx: &DefeatFx, e: &Entity, cx: i32
                 },
             );
         }
+        "bird" => {
+            let (frame, facing_left) = bird_anim(s.frame, e);
+            draw_texture_ex(
+                &art.bird,
+                x - 2.0,
+                y - 2.0,
+                WHITE,
+                DrawTextureParams {
+                    source: Some(Rect::new(frame * 18.0, 0.0, 18.0, 16.0)),
+                    flip_x: facing_left,
+                    ..Default::default()
+                },
+            );
+        }
         "stone" => {
             draw_texture(&art.stone, x, y, WHITE);
         }
+        "falling_platform" => {
+            let state = e.vars.get("state").copied().unwrap_or(0);
+            draw_falling_platform(x, y, game.entity_w_px(e), state, s.frame);
+        }
+        "shudder_platform" => {
+            let state = e.vars.get("state").copied().unwrap_or(0);
+            let timer = e.vars.get("timer").copied().unwrap_or(0);
+            draw_shudder_platform(x, y, game.entity_w_px(e), state, timer, s.frame);
+        }
+        "moving_platform" => {
+            draw_moving_platform(x, y, game.entity_w_px(e), e.vx, e.vy, s.frame);
+        }
         _ => {
             let def = &game.level.defs[&e.kind];
-            draw_rectangle(x, y, def.w as f32, def.h as f32, MAGENTA);
+            draw_rectangle(x, y, game.entity_w_px(e) as f32, def.h as f32, MAGENTA);
         }
     }
 }
@@ -3227,9 +3658,18 @@ fn draw_world(
     }
 
     draw_coins(game, art, cx, cy);
+    draw_platform_tracks(game, cx, cy);
+
+    // Draw platforms first so entities standing on them render crisply on top.
+    for e in &s.entities {
+        if !game.level.defs[&e.kind].platform {
+            continue;
+        }
+        draw_entity(game, art, defeat_fx, e, cx, cy);
+    }
 
     for e in &s.entities {
-        if s.player.carrying == Some(e.id) {
+        if s.player.carrying == Some(e.id) || game.level.defs[&e.kind].platform {
             continue;
         }
         draw_entity(game, art, defeat_fx, e, cx, cy);
@@ -3455,6 +3895,7 @@ async fn main() {
     let mut defeat_fx = DefeatFx::new();
     defeat_fx.sync(&game);
     let mut coin_fx = CoinFx::new(&game);
+    let mut platform_fx = PlatformFx::new(&game);
     let mut player_death_fx = PlayerDeathFx::new(&game);
     let mut level_clear_fx = LevelClearFx::new(&game);
 
@@ -3481,6 +3922,12 @@ async fn main() {
         .ok();
     let coin_sfx = load_sound_from_bytes(&synthesize_coin_sfx_wav()).await.ok();
     let moon_coin_sfx = load_sound_from_bytes(&synthesize_moon_coin_sfx_wav())
+        .await
+        .ok();
+    let platform_drop_sfx = load_sound_from_bytes(&synthesize_platform_drop_sfx_wav())
+        .await
+        .ok();
+    let platform_shudder_sfx = load_sound_from_bytes(&synthesize_platform_shudder_sfx_wav())
         .await
         .ok();
     let map_step_sfx = load_sound_from_bytes(&synthesize_map_step_sfx_wav())
@@ -3586,6 +4033,7 @@ async fn main() {
                             sprint_fx.reset();
                             defeat_fx.reset(&game);
                             coin_fx.reset(&game);
+                            platform_fx.reset(&game);
                             player_death_fx.reset(&game);
                             level_clear_fx.reset(&game);
                             recording.clear();
@@ -3643,6 +4091,7 @@ async fn main() {
                                 sprint_fx.reset();
                                 defeat_fx.reset(&game);
                                 coin_fx.reset(&game);
+                                platform_fx.reset(&game);
                                 player_death_fx.reset(&game);
                                 level_clear_fx.reset(&game);
                                 recording.clear();
@@ -3666,6 +4115,7 @@ async fn main() {
                         sprint_fx.reset();
                         defeat_fx.reset(&game);
                         coin_fx.reset(&game);
+                        platform_fx.reset(&game);
                         player_death_fx.reset(&game);
                         level_clear_fx.reset(&game);
                         recording.clear();
@@ -3694,6 +4144,7 @@ async fn main() {
                         sprint_fx.reset();
                         defeat_fx.reset(&game);
                         coin_fx.reset(&game);
+                        platform_fx.reset(&game);
                         player_death_fx.reset(&game);
                         level_clear_fx.reset(&game);
                         recording.clear();
@@ -3841,6 +4292,13 @@ async fn main() {
                                 CoinSfx::MoonCoin => (moon_coin_sfx.as_ref(), MOON_COIN_SFX_VOLUME),
                             };
                             play_sfx(sound, music.muted, volume);
+                        }
+                        if let Some(psfx) = platform_fx.step(&game) {
+                            let sound = match psfx {
+                                PlatformSfx::Drop => platform_drop_sfx.as_ref(),
+                                PlatformSfx::Shudder => platform_shudder_sfx.as_ref(),
+                            };
+                            play_sfx(sound, music.muted, PLATFORM_SFX_VOLUME);
                         }
                         if let Some(death_sfx) = player_death_fx.step(&game) {
                             let sound = match death_sfx {
@@ -4566,10 +5024,41 @@ mod tests {
             synthesize_map_locked_sfx_wav(),
             synthesize_map_warp_sfx_wav(),
             synthesize_secret_shrine_sfx_wav(),
+            synthesize_platform_drop_sfx_wav(),
+            synthesize_platform_shudder_sfx_wav(),
         ] {
             assert_eq!(&wav[0..4], b"RIFF");
             assert_eq!(&wav[8..12], b"WAVE");
             assert!(wav.len() > 200);
         }
+    }
+
+    #[test]
+    fn platform_fx_triggers_distinct_sfx() {
+        let loaded = load_embedded();
+        let ron = "(id: \"t\", name: \"T\", entities: [(kind: \"shudder_platform\", x: Some(2), y: Some(3))], rows: [\"............\", \"..P.........\", \"............\", \"............\", \"...........G\", \"############\"])";
+        let level = Arc::new(Level::parse(ron, embedded::ENTITIES).unwrap());
+        let mut game = Game::new(level, loaded.feel.clone(), 0, &loaded.scripts);
+        let mut fx = PlatformFx::new(&game);
+
+        let mut saw_shudder = false;
+        let mut saw_drop = false;
+        for _ in 0..80 {
+            game.step(Buttons::NONE, &loaded.scripts);
+            if let Some(sfx) = fx.step(&game) {
+                match sfx {
+                    PlatformSfx::Shudder => saw_shudder = true,
+                    PlatformSfx::Drop => saw_drop = true,
+                }
+            }
+        }
+        assert!(
+            saw_shudder,
+            "stepping on shudder_platform should trigger shudder SFX"
+        );
+        assert!(
+            saw_drop,
+            "shudder_platform dropping should trigger drop SFX"
+        );
     }
 }

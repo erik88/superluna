@@ -101,6 +101,13 @@ pub struct EntityDef {
     /// When true, acts as a solid block that the player can stand on and enemies turn around at.
     #[serde(default)]
     pub solid: bool,
+    /// When true, acts as a one-way rideable platform that carries the player and grounded entities.
+    #[serde(default)]
+    pub platform: bool,
+    /// When false, integrates `(vx, vy)` directly without colliding against tiles or solid blocks
+    /// (e.g. flying enemies moving along scripted paths).
+    #[serde(default = "yes")]
+    pub tile_collide: bool,
 }
 
 fn yes() -> bool {
@@ -307,6 +314,264 @@ pub struct CoinSpawn {
     pub kind: CoinKind,
 }
 
+/// How an entity traverses its [`EntityPath`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PathMode {
+    /// Travel forward to the final waypoint, then reverse back along the path.
+    #[default]
+    PingPong,
+    /// Closed loop: continue from the final waypoint back to the first.
+    Loop,
+    /// Travel from the first waypoint to the final waypoint and stop there.
+    Once,
+}
+
+impl PathMode {
+    pub fn as_i32(self) -> i32 {
+        match self {
+            PathMode::PingPong => 0,
+            PathMode::Loop => 1,
+            PathMode::Once => 2,
+        }
+    }
+}
+
+/// Per-instance movement path defined in tile coordinates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityPath {
+    /// Ordered waypoints in tile `(col, row)` coordinates (at least one point).
+    pub points: Vec<(i32, i32)>,
+    /// Traversal mode (`PingPong`, `Loop`, or `Once`).
+    #[serde(default)]
+    pub mode: PathMode,
+    /// Optional speed override in sub-pixels per frame (must be `1..TILE`).
+    #[serde(default)]
+    pub speed: Option<i32>,
+    /// Optional pause in frames at turnaround endpoints (for `PingPong`).
+    #[serde(default)]
+    pub pause_frames: u16,
+    /// Optional starting distance offset along the path in pixels.
+    #[serde(default)]
+    pub phase_px: i32,
+    /// Smoothly curve through waypoints with integer Catmull-Rom interpolation.
+    #[serde(default)]
+    pub smooth: bool,
+    /// Optional visible track/rail rendered along the path (useful for moving platforms).
+    #[serde(default)]
+    pub track: bool,
+}
+
+/// Explicit per-instance entity spawn in a level file (supports per-instance paths and initial vars).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntitySpawn {
+    pub kind: String,
+    /// Tile column (defaults to `path.points[0].0` when `path` is set).
+    #[serde(default)]
+    pub x: Option<i32>,
+    /// Tile row (defaults to `path.points[0].1` when `path` is set).
+    #[serde(default)]
+    pub y: Option<i32>,
+    /// Optional per-instance hitbox width override in tiles (e.g. for variable-width platforms).
+    #[serde(default)]
+    pub width_tiles: Option<i32>,
+    /// Optional per-instance movement path.
+    #[serde(default)]
+    pub path: Option<EntityPath>,
+    /// Optional initial script vars populated before `on_spawn`.
+    #[serde(default)]
+    pub vars: BTreeMap<String, i64>,
+}
+
+/// Arc-length-parameterized sub-pixel path baked at level load time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BakedPath {
+    pub points_sub: Vec<(i32, i32)>,
+    pub cum_len: Vec<i32>,
+    pub mode: PathMode,
+    pub speed: Option<i32>,
+    pub pause_frames: u16,
+    pub phase_sub: i32,
+    pub track: bool,
+}
+
+impl BakedPath {
+    pub fn total_len(&self) -> i32 {
+        self.cum_len.last().copied().unwrap_or(0)
+    }
+
+    pub fn sample(&self, dist_sub: i32) -> (i32, i32) {
+        let Some(&first) = self.points_sub.first() else {
+            return (0, 0);
+        };
+        let total = self.total_len();
+        if self.points_sub.len() <= 1 || total <= 0 {
+            return first;
+        }
+        let d = match self.mode {
+            PathMode::Loop => dist_sub.rem_euclid(total),
+            PathMode::PingPong | PathMode::Once => dist_sub.clamp(0, total),
+        };
+        if d <= 0 {
+            return first;
+        }
+        if d >= total {
+            return *self.points_sub.last().unwrap_or(&first);
+        }
+        let idx = self.cum_len.partition_point(|&c| c <= d).saturating_sub(1);
+        let next = (idx + 1).min(self.points_sub.len() - 1);
+        let seg = self.cum_len[next] - self.cum_len[idx];
+        if seg <= 0 {
+            return self.points_sub[next];
+        }
+        let rem = i64::from(d - self.cum_len[idx]);
+        let seg = i64::from(seg);
+        let (x0, y0) = self.points_sub[idx];
+        let (x1, y1) = self.points_sub[next];
+        let x = i64::from(x0) + (i64::from(x1 - x0) * rem) / seg;
+        let y = i64::from(y0) + (i64::from(y1 - y0) * rem) / seg;
+        (x as i32, y as i32)
+    }
+}
+
+/// Resolved entity spawn stored in [`Level::spawns`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedSpawn {
+    pub kind: String,
+    pub col: i32,
+    pub row: i32,
+    /// Optional per-instance width override in pixels (from `width_tiles`).
+    pub width_px: Option<i32>,
+    pub path: Option<BakedPath>,
+    pub vars: BTreeMap<String, i64>,
+}
+
+pub(crate) fn spawn_pos_sub(
+    col: i32,
+    row: i32,
+    w_px: i32,
+    h_px: i32,
+    is_platform: bool,
+) -> (i32, i32) {
+    let x = col * TILE + (TILE - w_px * SUB) / 2;
+    let y = if is_platform {
+        row * TILE
+    } else {
+        (row + 1) * TILE - h_px * SUB
+    };
+    (x, y)
+}
+
+fn seg_len_sub(a: (i32, i32), b: (i32, i32)) -> i32 {
+    let dx = i64::from(b.0) - i64::from(a.0);
+    let dy = i64::from(b.1) - i64::from(a.1);
+    let sq = (dx * dx + dy * dy) as u64;
+    sq.isqrt().min(i32::MAX as u64) as i32
+}
+
+fn catmull_rom_point(
+    p0: (i32, i32),
+    p1: (i32, i32),
+    p2: (i32, i32),
+    p3: (i32, i32),
+    step: i64,
+    steps: i64,
+) -> (i32, i32) {
+    let s = steps;
+    let s2 = s * s;
+    let s3 = s2 * s;
+    let t = step;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let eval = |a: i32, b: i32, c: i32, d: i32| -> i32 {
+        let (a, b, c, d) = (i64::from(a), i64::from(b), i64::from(c), i64::from(d));
+        let num = 2 * s3 * b
+            + (-a + c) * s2 * t
+            + (2 * a - 5 * b + 4 * c - d) * s * t2
+            + (-a + 3 * b - 3 * c + d) * t3;
+        (num + s3).div_euclid(2 * s3) as i32
+    };
+    (eval(p0.0, p1.0, p2.0, p3.0), eval(p0.1, p1.1, p2.1, p3.1))
+}
+
+fn bake_path(ep: &EntityPath, w_px: i32, h_px: i32, is_platform: bool) -> BakedPath {
+    let ctrl: Vec<(i32, i32)> = ep
+        .points
+        .iter()
+        .map(|&(c, r)| spawn_pos_sub(c, r, w_px, h_px, is_platform))
+        .collect();
+    let n = ctrl.len();
+    let mut points_sub = Vec::new();
+    if n <= 1 {
+        points_sub.extend(ctrl);
+    } else if ep.smooth && n >= 3 {
+        const STEPS: i64 = 8;
+        points_sub.push(ctrl[0]);
+        let spans = if ep.mode == PathMode::Loop { n } else { n - 1 };
+        for i in 0..spans {
+            let (p0, p1, p2, p3) = if ep.mode == PathMode::Loop {
+                (
+                    ctrl[(i + n - 1) % n],
+                    ctrl[i],
+                    ctrl[(i + 1) % n],
+                    ctrl[(i + 2) % n],
+                )
+            } else {
+                let p1 = ctrl[i];
+                let p2 = ctrl[i + 1];
+                let p0 = if i == 0 {
+                    (2 * p1.0 - p2.0, 2 * p1.1 - p2.1)
+                } else {
+                    ctrl[i - 1]
+                };
+                let p3 = if i + 2 >= n {
+                    (2 * p2.0 - p1.0, 2 * p2.1 - p1.1)
+                } else {
+                    ctrl[i + 2]
+                };
+                (p0, p1, p2, p3)
+            };
+            for step in 1..STEPS {
+                points_sub.push(catmull_rom_point(p0, p1, p2, p3, step, STEPS));
+            }
+            points_sub.push(p2);
+        }
+    } else {
+        points_sub.extend_from_slice(&ctrl);
+        if ep.mode == PathMode::Loop {
+            points_sub.push(ctrl[0]);
+        }
+    }
+
+    let mut cum_len = Vec::with_capacity(points_sub.len());
+    let mut acc = 0i32;
+    if !points_sub.is_empty() {
+        cum_len.push(0);
+        for w in points_sub.windows(2) {
+            acc = acc.saturating_add(seg_len_sub(w[0], w[1]));
+            cum_len.push(acc);
+        }
+    }
+    let total = acc;
+    let raw_phase = ep.phase_px.saturating_mul(SUB);
+    let phase_sub = if total <= 0 {
+        0
+    } else if ep.mode == PathMode::Loop {
+        raw_phase.rem_euclid(total)
+    } else {
+        raw_phase.clamp(0, total)
+    };
+
+    BakedPath {
+        points_sub,
+        cum_len,
+        mode: ep.mode,
+        speed: ep.speed,
+        pause_frames: ep.pause_frames,
+        phase_sub,
+        track: ep.track,
+    }
+}
+
 /// The on-disk level format: an ASCII grid plus a legend for entities, optional solid slope runs,
 /// optional layered semi-solid hills, and optional explicit coin spawns.
 ///
@@ -327,6 +592,8 @@ pub struct LevelFile {
     pub semisolids: Vec<SemiSolid>,
     #[serde(default)]
     pub coins: Vec<CoinSpawn>,
+    #[serde(default)]
+    pub entities: Vec<EntitySpawn>,
     pub rows: Vec<String>,
 }
 
@@ -363,8 +630,8 @@ pub struct Level {
     pub coins: Vec<CoinSpawn>,
     /// Tile column and row of the player start.
     pub player_start: (i32, i32),
-    /// Entity kind and tile position, in grid reading order.
-    pub spawns: Vec<(String, i32, i32)>,
+    /// Resolved entity spawns (grid reading order followed by explicit `entities`).
+    pub spawns: Vec<ResolvedSpawn>,
     pub defs: BTreeMap<String, EntityDef>,
 }
 
@@ -420,7 +687,14 @@ impl Level {
                                     file.id
                                 )));
                             }
-                            spawns.push((kind.clone(), col, row));
+                            spawns.push(ResolvedSpawn {
+                                kind: kind.clone(),
+                                col,
+                                row,
+                                width_px: None,
+                                path: None,
+                                vars: BTreeMap::new(),
+                            });
                             Tile::Empty
                         } else if other == 'o' {
                             coins.push(CoinSpawn {
@@ -575,6 +849,62 @@ impl Level {
                 )));
             }
             coins.push(*coin);
+        }
+        for (idx, ent) in file.entities.into_iter().enumerate() {
+            let Some(def) = defs.get(&ent.kind) else {
+                return Err(ParseError(format!(
+                    "{}: entity #{idx} has unknown kind '{}'",
+                    file.id, ent.kind
+                )));
+            };
+            let width_px = if let Some(wt) = ent.width_tiles {
+                if !(1..=32).contains(&wt) {
+                    return Err(ParseError(format!(
+                        "{}: entity #{idx} ('{}') width_tiles {wt} out of range 1..=32",
+                        file.id, ent.kind
+                    )));
+                }
+                Some(wt * TILE_PX)
+            } else {
+                None
+            };
+            let w_px = width_px.unwrap_or(def.w);
+            let (col, row, path) = if let Some(ep) = ent.path {
+                if ep.points.is_empty() {
+                    return Err(ParseError(format!(
+                        "{}: entity #{idx} ('{}') path has no waypoints",
+                        file.id, ent.kind
+                    )));
+                }
+                if let Some(speed) = ep.speed
+                    && (speed <= 0 || speed >= TILE)
+                {
+                    return Err(ParseError(format!(
+                        "{}: entity #{idx} ('{}') path speed {speed} out of range 1..{TILE}",
+                        file.id, ent.kind
+                    )));
+                }
+                let col = ent.x.unwrap_or(ep.points[0].0);
+                let row = ent.y.unwrap_or(ep.points[0].1);
+                let baked = bake_path(&ep, w_px, def.h, def.platform);
+                (col, row, Some(baked))
+            } else {
+                let (Some(col), Some(row)) = (ent.x, ent.y) else {
+                    return Err(ParseError(format!(
+                        "{}: entity #{idx} ('{}') without path requires both x and y",
+                        file.id, ent.kind
+                    )));
+                };
+                (col, row, None)
+            };
+            spawns.push(ResolvedSpawn {
+                kind: ent.kind,
+                col,
+                row,
+                width_px,
+                path,
+                vars: ent.vars,
+            });
         }
         let player_start =
             player_start.ok_or_else(|| ParseError(format!("{}: no player start 'P'", file.id)))?;
@@ -797,6 +1127,41 @@ impl WorldQuery for Level {
         // keeping flat ledge drops false.
         self.has_any_slope(col, row + 1)
     }
+
+    fn path_len(&self, entity_id: u32) -> i32 {
+        self.spawn_path(entity_id).map_or(0, BakedPath::total_len)
+    }
+
+    fn path_mode(&self, entity_id: u32) -> i32 {
+        self.spawn_path(entity_id).map_or(0, |p| p.mode.as_i32())
+    }
+
+    fn path_speed(&self, entity_id: u32) -> i32 {
+        self.spawn_path(entity_id)
+            .and_then(|p| p.speed)
+            .unwrap_or(0)
+    }
+
+    fn path_pause(&self, entity_id: u32) -> i32 {
+        self.spawn_path(entity_id)
+            .map_or(0, |p| i32::from(p.pause_frames))
+    }
+
+    fn path_phase(&self, entity_id: u32) -> i32 {
+        self.spawn_path(entity_id).map_or(0, |p| p.phase_sub)
+    }
+
+    fn path_sample(&self, entity_id: u32, dist_sub: i32) -> Option<(i32, i32)> {
+        self.spawn_path(entity_id).map(|p| p.sample(dist_sub))
+    }
+}
+
+impl Level {
+    /// Return the baked movement path for `entity_id` (1-based spawn index), if any.
+    pub fn spawn_path(&self, entity_id: u32) -> Option<&BakedPath> {
+        let idx = entity_id.checked_sub(1)? as usize;
+        self.spawns.get(idx)?.path.as_ref()
+    }
 }
 
 #[cfg(test)]
@@ -819,7 +1184,15 @@ mod tests {
         assert_eq!(lvl.music, None);
         assert_eq!((lvl.width, lvl.height), (5, 3));
         assert_eq!(lvl.player_start, (0, 1));
-        assert_eq!(lvl.spawns, vec![("walker".to_string(), 2, 1)]);
+        assert_eq!(lvl.spawns.len(), 1);
+        assert_eq!(
+            (
+                lvl.spawns[0].kind.as_str(),
+                lvl.spawns[0].col,
+                lvl.spawns[0].row
+            ),
+            ("walker", 2, 1)
+        );
         assert_eq!(lvl.tile(3, 1), Tile::Platform);
         assert_eq!(lvl.tile(4, 0), Tile::Goal);
         assert_eq!(lvl.tile(-1, 0), Tile::Solid);
@@ -912,13 +1285,129 @@ mod tests {
         )
         .unwrap();
         assert!(overridden.coins.is_empty());
-        assert_eq!(overridden.spawns, vec![("walker".to_string(), 2, 0)]);
+        assert_eq!(overridden.spawns.len(), 1);
+        assert_eq!(
+            (
+                overridden.spawns[0].kind.as_str(),
+                overridden.spawns[0].col,
+                overridden.spawns[0].row
+            ),
+            ("walker", 2, 0)
+        );
 
         // Invalid semi-solid size is rejected.
         assert!(
             Level::parse(
                 "(id: \"t\", name: \"T\", semisolids: [(x: 0, y: 0, w: 0, h: 2)], rows: [\"PG\", \"##\"])",
                 DEFS,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parses_entity_paths_linear_smooth_and_validates() {
+        let defs = r#"{
+            "bird": (script: "bird", w: 14, h: 12, gravity: false, tile_collide: false),
+        }"#;
+        let lvl = Level::parse(
+            "(
+                id: \"paths\",
+                name: \"Paths\",
+                entities: [
+                    (
+                        kind: \"bird\",
+                        path: Some((
+                            points: [(2, 2), (6, 2)],
+                            mode: PingPong,
+                            speed: Some(160),
+                            pause_frames: 12,
+                        )),
+                    ),
+                    (
+                        kind: \"bird\",
+                        path: Some((
+                            points: [(1, 1), (4, 3), (7, 1)],
+                            mode: PingPong,
+                            smooth: true,
+                            phase_px: 16,
+                        )),
+                    ),
+                    (
+                        kind: \"bird\",
+                        path: Some((
+                            points: [(2, 1), (5, 1), (5, 3), (2, 3)],
+                            mode: Loop,
+                            smooth: true,
+                        )),
+                    ),
+                ],
+                rows: [
+                    \"..........\",
+                    \"..........\",
+                    \"..........\",
+                    \"P........G\",
+                    \"##########\",
+                ],
+            )",
+            defs,
+        )
+        .unwrap();
+
+        assert_eq!(lvl.spawns.len(), 3);
+        assert!(!lvl.defs["bird"].gravity);
+        assert!(!lvl.defs["bird"].tile_collide);
+
+        // Bird 1 (id 1): linear horizontal span of 4 tiles = 4 * 16 * 256 sub-pixels.
+        assert_eq!(lvl.path_len(1), 4 * TILE);
+        assert_eq!(lvl.path_mode(1), PathMode::PingPong.as_i32());
+        assert_eq!(lvl.path_speed(1), 160);
+        assert_eq!(lvl.path_pause(1), 12);
+        let p_start = lvl.path_sample(1, 0).unwrap();
+        let p_mid = lvl.path_sample(1, 2 * TILE).unwrap();
+        let p_end = lvl.path_sample(1, 4 * TILE).unwrap();
+        assert_eq!(p_mid.0, (p_start.0 + p_end.0) / 2);
+        assert_eq!(p_mid.1, p_start.1);
+
+        // Bird 2 (id 2): smooth open Catmull-Rom curve starts/ends exactly at control points.
+        let b2 = lvl.spawns[1].path.as_ref().unwrap();
+        assert!(b2.points_sub.len() > 3);
+        assert_eq!(b2.phase_sub, 16 * SUB);
+        assert_eq!(b2.sample(0), *b2.points_sub.first().unwrap());
+        assert_eq!(b2.sample(b2.total_len()), *b2.points_sub.last().unwrap());
+
+        // Bird 3 (id 3): smooth closed loop wraps cleanly back to start.
+        let b3_len = lvl.path_len(3);
+        assert!(b3_len > 0);
+        assert_eq!(lvl.path_mode(3), PathMode::Loop.as_i32());
+        assert_eq!(lvl.path_sample(3, 0), lvl.path_sample(3, b3_len));
+
+        // Validation errors.
+        assert!(
+            Level::parse(
+                "(id: \"e\", name: \"E\", entities: [(kind: \"bird\", path: Some((points: [])))], rows: [\"PG\", \"##\"])",
+                defs,
+            )
+            .is_err()
+        );
+        assert!(
+            Level::parse(
+                "(id: \"e\", name: \"E\", entities: [(kind: \"bird\", path: Some((points: [(0, 0), (1, 0)], speed: Some(0))))], rows: [\"PG\", \"##\"])",
+                defs,
+            )
+            .is_err()
+        );
+        assert!(
+            Level::parse(
+                "(id: \"e\", name: \"E\", entities: [(kind: \"bird\")], rows: [\"PG\", \"##\"])",
+                defs,
+            )
+            .is_err()
+        );
+        assert!(
+            Level::parse(
+                "(id: \"e\", name: \"E\", entities: [(kind: \"unknown\", x: Some(0), y: Some(0))], rows: [\"PG\", \"##\"])",
+                defs,
             )
             .is_err()
         );

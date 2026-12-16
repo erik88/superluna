@@ -69,6 +69,10 @@ pub struct EntityView {
     pub harmful: bool,
     #[serde(default)]
     pub solid: bool,
+    #[serde(default)]
+    pub platform: bool,
+    #[serde(default)]
+    pub player_standing: bool,
     pub vars: BTreeMap<String, i64>,
 }
 
@@ -101,12 +105,36 @@ pub struct HookInput {
     pub other: Option<EntityView>,
 }
 
-/// Queries against the static level geometry (pixel coordinates).
+/// Queries against the static level geometry (pixel coordinates) and per-instance paths.
 pub trait WorldQuery: Send + Sync {
     /// A fully solid tile covers this pixel.
     fn solid_at(&self, px: i32, py: i32) -> bool;
     /// Something can be stood on at this pixel (solid or a jump-through platform).
     fn floor_at(&self, px: i32, py: i32) -> bool;
+    /// Total arc length in sub-pixels of the path assigned to `entity_id` (0 if none).
+    fn path_len(&self, _entity_id: u32) -> i32 {
+        0
+    }
+    /// Traversal mode of `entity_id`'s path: 0 = ping-pong, 1 = loop, 2 = once.
+    fn path_mode(&self, _entity_id: u32) -> i32 {
+        0
+    }
+    /// Configured path speed in sub-pixels per frame (0 if unspecified).
+    fn path_speed(&self, _entity_id: u32) -> i32 {
+        0
+    }
+    /// Configured pause frames at endpoints for `entity_id`'s path.
+    fn path_pause(&self, _entity_id: u32) -> i32 {
+        0
+    }
+    /// Configured initial phase offset in sub-pixels for `entity_id`'s path.
+    fn path_phase(&self, _entity_id: u32) -> i32 {
+        0
+    }
+    /// Sample `entity_id`'s assigned path at `dist_sub` sub-pixels, returning `(x_sub, y_sub)`.
+    fn path_sample(&self, _entity_id: u32, _dist_sub: i32) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 /// Everything a handler may ask the core to do. Applied in the order returned.

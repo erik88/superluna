@@ -19,6 +19,38 @@
         (x: 42, y: 10, w: 8, h: 4, style: "moss", right_slope: Steep(2)),
         (x: 70, y: 7, w: 9, h: 7, style: "timber"),
     ],
+    entities: [
+        // Arched swoop past the opening slide hill
+        (
+            kind: "bird",
+            path: Some((
+                points: [(27, 7), (32, 4), (37, 6)],
+                mode: PingPong,
+                speed: Some(192),
+                smooth: true,
+            )),
+        ),
+        // Smooth diamond loop patrolling the twin slope valley
+        (
+            kind: "bird",
+            path: Some((
+                points: [(55, 5), (61, 3), (67, 5), (61, 7)],
+                mode: Loop,
+                speed: Some(188),
+                smooth: true,
+            )),
+        ),
+        // Crisp zigzag patrol guarding the final approach
+        (
+            kind: "bird",
+            path: Some((
+                points: [(82, 7), (87, 4), (92, 7)],
+                mode: PingPong,
+                speed: Some(200),
+                pause_frames: 10,
+            )),
+        ),
+    ],
     rows: [
         "..............................................................................................................",
         "..............................................................................................................",

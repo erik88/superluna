@@ -21,6 +21,38 @@
         // Final-stretch rolling meadow hill along the lower route (slide into the last walker!)
         (x: 104, y: 10, w: 11, h: 4, style: "meadow", left_slope: Gentle(2), right_slope: Steep(2)),
     ],
+    entities: [
+        // Gentle horizontal patrol above the opening gap
+        (
+            kind: "bird",
+            path: Some((
+                points: [(16, 6), (24, 6)],
+                mode: PingPong,
+                speed: Some(152),
+                pause_frames: 14,
+            )),
+        ),
+        // Smooth U-swoop dipping across the mid-level valley
+        (
+            kind: "bird",
+            path: Some((
+                points: [(43, 5), (49, 8), (55, 5)],
+                mode: PingPong,
+                speed: Some(184),
+                smooth: true,
+            )),
+        ),
+        // Lazily circling oval patrol over the open meadow stretch
+        (
+            kind: "bird",
+            path: Some((
+                points: [(76, 5), (82, 4), (86, 7), (80, 8)],
+                mode: Loop,
+                speed: Some(176),
+                smooth: true,
+            )),
+        ),
+    ],
     rows: [
         "................................................................................................................................",
         "................................................................................................................................",

@@ -15,6 +15,66 @@
         (x: 45, y: 7, w: 11, h: 8, style: "moss", left_slope: Steep(2), right_slope: Gentle(2)),
         (x: 84, y: 8, w: 10, h: 7, style: "meadow", left_slope: Gentle(2), right_slope: Steep(2)),
     ],
+    entities: [
+        // Brisk ridge-crest swoop over the opening peak
+        (
+            kind: "bird",
+            path: Some((
+                points: [(15, 5), (20, 3), (26, 6)],
+                mode: PingPong,
+                speed: Some(208),
+                smooth: true,
+            )),
+        ),
+        // Wide moonlit loop patrolling the central canopy
+        (
+            kind: "bird",
+            path: Some((
+                points: [(48, 4), (56, 3), (62, 6), (54, 7)],
+                mode: Loop,
+                speed: Some(196),
+                smooth: true,
+            )),
+        ),
+        // Steep V-patrol near the final stretch
+        (
+            kind: "bird",
+            path: Some((
+                points: [(88, 7), (93, 4), (98, 7)],
+                mode: PingPong,
+                speed: Some(212),
+                pause_frames: 8,
+            )),
+        ),
+        // Immediate-drop slate bridge over the opening chasm
+        (kind: "falling_platform", x: Some(32), y: Some(12)),
+        // Shuddering timber bridge over the mid chasm
+        (kind: "shudder_platform", x: Some(52), y: Some(12)),
+        // Vertical lift on a visible rail linking the lower route to the upper canopy
+        (
+            kind: "moving_platform",
+            width_tiles: Some(3),
+            path: Some((
+                points: [(75, 12), (75, 7)],
+                mode: PingPong,
+                speed: Some(144),
+                pause_frames: 14,
+                track: true,
+            )),
+        ),
+        // Compact 2-tile track shuttle over the final gap
+        (
+            kind: "moving_platform",
+            width_tiles: Some(2),
+            path: Some((
+                points: [(93, 12), (95, 12)],
+                mode: PingPong,
+                speed: Some(128),
+                pause_frames: 10,
+                track: true,
+            )),
+        ),
+    ],
     rows: [
         "................................................................................................................",
         "................................................................................................................",

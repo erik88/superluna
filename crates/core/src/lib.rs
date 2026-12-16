@@ -11,8 +11,9 @@ mod world;
 pub use buttons::Buttons;
 pub use feel::Feel;
 pub use level::{
-    CoinKind, CoinSpawn, EXIT_NORMAL, EXIT_SECRET, EntityDef, FloorSurface, Level, ParseError,
-    SemiSolid, SemiSolidCell, SemiSolidSlope, SlopeGrade, SlopeKind, SlopeRun, Tile,
+    BakedPath, CoinKind, CoinSpawn, EXIT_NORMAL, EXIT_SECRET, EntityDef, EntityPath, EntitySpawn,
+    FloorSurface, Level, ParseError, PathMode, ResolvedSpawn, SemiSolid, SemiSolidCell,
+    SemiSolidSlope, SlopeGrade, SlopeKind, SlopeRun, Tile,
 };
 pub use sim::{Entity, Game, Player, State, Status};
 pub use superluna_script_api::{self as script_api, SUB, TILE_PX};
