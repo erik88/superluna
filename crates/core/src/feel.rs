@@ -131,6 +131,15 @@ pub struct Feel {
     /// Upward hop velocity when losing a powerup, sub-pixels per frame.
     #[serde(default = "default_hurt_knockback_vy")]
     pub hurt_knockback_vy: i32,
+    /// Cooldown in frames between Starlight Bow shots (60 frames = 1.0s at 60 Hz).
+    #[serde(default = "default_bow_cooldown_frames")]
+    pub bow_cooldown_frames: u8,
+    /// Horizontal speed of a fired Starlight Arrow, sub-pixels per frame.
+    #[serde(default = "default_bow_arrow_speed")]
+    pub bow_arrow_speed: i32,
+    /// Maximum lifetime of a Starlight Arrow in frames before naturally dissipating.
+    #[serde(default = "default_bow_arrow_lifetime")]
+    pub bow_arrow_lifetime: u16,
 }
 
 fn default_player_crouch_h() -> i32 {
@@ -239,6 +248,18 @@ fn default_hurt_knockback_vx() -> i32 {
 
 fn default_hurt_knockback_vy() -> i32 {
     640
+}
+
+fn default_bow_cooldown_frames() -> u8 {
+    60
+}
+
+fn default_bow_arrow_speed() -> i32 {
+    1408
+}
+
+fn default_bow_arrow_lifetime() -> u16 {
+    75
 }
 
 impl Feel {

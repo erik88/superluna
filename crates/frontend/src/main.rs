@@ -8,6 +8,7 @@
 mod moonwing_art;
 mod overworld;
 mod overworld_art;
+mod starlight_bow_art;
 
 use macroquad::audio::{
     PlaySoundParams, Sound, load_sound_from_bytes, play_sound, set_sound_volume, stop_sound,
@@ -20,12 +21,14 @@ use overworld::{
     synthesize_map_enter_sfx_wav, synthesize_map_locked_sfx_wav, synthesize_map_reveal_sfx_wav,
     synthesize_map_step_sfx_wav, synthesize_map_warp_sfx_wav, synthesize_secret_shrine_sfx_wav,
 };
+use starlight_bow_art::StarlightBowArt;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use superluna_core::{
-    Buttons, CoinKind, EXIT_NORMAL, EXIT_SECRET, Entity, Feel, Game, Level, OverworldEvent,
-    OverworldState, PathMode, Player, Powerup, SCREEN_H, SCREEN_W, SUB, SemiSolidCell,
-    SemiSolidSlope, SlopeKind, Status, TILE_PX, Tile, WorldMap, WorldProgress, validate_worlds,
+    ARROW_H_PX, ARROW_W_PX, Buttons, CoinKind, EXIT_NORMAL, EXIT_SECRET, Entity, Feel, Game, Level,
+    OverworldEvent, OverworldState, PathMode, Player, Powerup, SCREEN_H, SCREEN_W, SUB,
+    SemiSolidCell, SemiSolidSlope, SlopeKind, Status, TILE_PX, Tile, WorldMap, WorldProgress,
+    validate_worlds,
 };
 use superluna_script_rhai::RhaiBackend;
 
@@ -36,18 +39,19 @@ const DEFAULT_WORLD_ID: &str = "sunlit-meadow";
 mod embedded {
     pub const FEEL: &str = include_str!("../../../content/feel.ron");
     pub const ENTITIES: &str = include_str!("../../../content/entities.ron");
-    pub const LEVELS: [&str; 5] = [
+    pub const LEVELS: [&str; 6] = [
         include_str!("../../../content/levels/meadow-1.ron"),
         include_str!("../../../content/levels/meadow-2.ron"),
         include_str!("../../../content/levels/meadow-secret.ron"),
         include_str!("../../../content/levels/moonlit-1.ron"),
         include_str!("../../../content/levels/moonlit-2.ron"),
+        include_str!("../../../content/levels/starlight-range.ron"),
     ];
     pub const WORLDS: [&str; 2] = [
         include_str!("../../../content/worlds/sunlit-meadow.ron"),
         include_str!("../../../content/worlds/moonlit-ridge.ron"),
     ];
-    pub const SCRIPTS: [(&str, &str); 10] = [
+    pub const SCRIPTS: [(&str, &str); 11] = [
         (
             "walker",
             include_str!("../../../content/scripts/walker.rhai"),
@@ -81,6 +85,10 @@ mod embedded {
         (
             "moonwing_cloak",
             include_str!("../../../content/scripts/moonwing_cloak.rhai"),
+        ),
+        (
+            "starlight_bow",
+            include_str!("../../../content/scripts/starlight_bow.rhai"),
         ),
     ];
     pub const MUSIC: [(&str, &[u8]); 3] = [
@@ -133,6 +141,7 @@ pub(crate) struct Art {
     bird: Texture2D,
     pub(crate) coins: Texture2D,
     moonwing: MoonwingArt,
+    starlight_bow: StarlightBowArt,
 }
 
 fn texture_from_png(bytes: &[u8]) -> Texture2D {
@@ -177,6 +186,7 @@ impl Art {
             bird: load_texture_asset("sprites/bird.png", embedded::SPRITE_BIRD),
             coins: load_texture_asset("sprites/coins.png", embedded::SPRITE_COINS),
             moonwing: MoonwingArt::build(),
+            starlight_bow: StarlightBowArt::build(),
         }
     }
 }
@@ -709,6 +719,378 @@ impl MoonwingFx {
             draw_rectangle((pt.x - cxf).floor(), (pt.y - cyf).floor(), pt.w, pt.h, col);
         }
     }
+}
+
+const BOW_SFX_VOLUME: f32 = 0.44;
+
+/// Synthesize a crisp woodland-celestial harp arpeggio when picking up the Starlight Bow.
+fn synthesize_bow_pickup_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.34;
+    const NOTES: [f32; 4] = [440.0, 554.37, 659.25, 880.0];
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let idx = ((t / 0.068) as usize).min(NOTES.len() - 1);
+        let note_t = t - idx as f32 * 0.068;
+        let freq = NOTES[idx];
+        let env =
+            (note_t / 0.004).min(1.0) * (-note_t * 13.0).exp() * (1.0 - t / DURATION_SECS).max(0.0);
+        let s = (std::f32::consts::TAU * freq * t).sin() * 0.58
+            + (std::f32::consts::TAU * freq * 2.0 * t).sin() * 0.28
+            + (std::f32::consts::TAU * freq * 3.0 * t).sin() * 0.14;
+        pcm.push(((s * env * 0.85).clamp(-1.0, 1.0) * 28_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a taut bowstring twang paired with a bright starlight zing when firing an arrow.
+fn synthesize_bow_shoot_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.16;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut twang_phase = 0.0_f32;
+    let mut zing_phase = 0.0_f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        // Plucky low-mid bowstring release dropping gently in pitch.
+        let twang_freq = 280.0 * (-t * 10.0).exp() + 145.0;
+        twang_phase += std::f32::consts::TAU * twang_freq / SAMPLE_RATE as f32;
+        let twang_env = (t / 0.002).min(1.0) * (-t * 24.0).exp();
+        let twang = (twang_phase.sin() * 0.7 + (twang_phase * 2.0).sin() * 0.3) * twang_env;
+        // High crystalline starlight chime sweeping upward.
+        let zing_freq = 920.0 + 780.0 * (1.0 - (-t * 28.0).exp());
+        zing_phase += std::f32::consts::TAU * zing_freq / SAMPLE_RATE as f32;
+        let zing_env = (t / 0.003).min(1.0) * (-t * 18.0).exp() * (1.0 - u);
+        let zing = (zing_phase.sin() * 0.65 + (zing_phase * 1.5).sin() * 0.35) * zing_env;
+        let s = twang * 0.58 + zing * 0.52;
+        pcm.push(((s * 0.90).clamp(-1.0, 1.0) * 28_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a crisp crystalline starlight spark pop when an arrow impacts a wall or target.
+fn synthesize_bow_hit_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.11;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0_f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        let freq = 1320.0 - 520.0 * u;
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let env = (t / 0.002).min(1.0) * (-t * 32.0).exp();
+        let s = phase.sin() * 0.6 + (phase * 2.0).sin() * 0.4;
+        pcm.push(((s * env * 0.72).clamp(-1.0, 1.0) * 26_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a subtle high star-glint chime when the 1-second Starlight Bow cooldown finishes.
+fn synthesize_bow_ready_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.085;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let env = (t / 0.003).min(1.0) * (-t * 36.0).exp();
+        let s = (std::f32::consts::TAU * 1567.98 * t).sin() * 0.65
+            + (std::f32::consts::TAU * 2093.00 * t).sin() * 0.35;
+        pcm.push(((s * env * 0.42).clamp(-1.0, 1.0) * 22_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BowSfx {
+    Pickup,
+    Shoot,
+    Hit,
+    Ready,
+    PowerLoss,
+}
+
+#[derive(Clone, Copy)]
+struct ArrowSnap {
+    id: u32,
+    cx: f32,
+    cy: f32,
+    facing: i32,
+    life: u16,
+}
+
+struct BowParticle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    w: f32,
+    h: f32,
+    life: u8,
+    max_life: u8,
+    tint: u8, // 0 = gold, 1 = aqua, 2 = emerald, 3 = white
+}
+
+/// Frontend-only visual & audio feedback for the Starlight Bow (pickup sparkles, muzzle sparks,
+/// arrow comet trails, impact bursts, cooldown-ready glint, and powerup-loss scatter).
+struct StarlightBowFx {
+    prev_powerup: Powerup,
+    prev_cooldown: u8,
+    prev_next_arrow_id: u32,
+    prev_arrows: Vec<ArrowSnap>,
+    ready_flash: u8,
+    particles: Vec<BowParticle>,
+}
+
+impl StarlightBowFx {
+    fn new(game: &Game) -> Self {
+        let mut fx = Self {
+            prev_powerup: Powerup::None,
+            prev_cooldown: 0,
+            prev_next_arrow_id: 0,
+            prev_arrows: Vec::new(),
+            ready_flash: 0,
+            particles: Vec::new(),
+        };
+        fx.reset(game);
+        fx
+    }
+
+    fn reset(&mut self, game: &Game) {
+        self.prev_powerup = game.state.player.powerup;
+        self.prev_cooldown = game.state.player.bow_cooldown;
+        self.prev_next_arrow_id = game.state.next_arrow_id;
+        self.prev_arrows = snapshot_arrows(game);
+        self.ready_flash = 0;
+        self.particles.clear();
+    }
+
+    fn spawn_pickup_burst(&mut self, cx: f32, cy: f32, loss: bool) {
+        const DIRS: [(f32, f32); 10] = [
+            (1.6, -0.3),
+            (-1.6, -0.3),
+            (0.0, -1.7),
+            (0.0, 1.2),
+            (1.15, -1.15),
+            (-1.15, -1.15),
+            (1.15, 0.95),
+            (-1.15, 0.95),
+            (0.55, -1.55),
+            (-0.55, -1.55),
+        ];
+        for (i, &(vx, vy)) in DIRS.iter().enumerate() {
+            self.particles.push(BowParticle {
+                x: cx,
+                y: cy,
+                vx: vx * if loss { 1.15 } else { 0.95 },
+                vy: vy * if loss { 1.15 } else { 0.95 },
+                w: if i % 2 == 0 { 2.0 } else { 3.0 },
+                h: 2.0,
+                life: if loss { 20 } else { 17 },
+                max_life: if loss { 20 } else { 17 },
+                tint: (i % 3) as u8,
+            });
+        }
+    }
+
+    fn spawn_muzzle_sparks(&mut self, mx: f32, my: f32, dir: f32) {
+        const BURST: [(f32, f32, u8); 5] = [
+            (1.4, -0.8, 0),
+            (1.4, 0.8, 1),
+            (0.8, -1.2, 3),
+            (0.8, 1.2, 0),
+            (1.9, 0.0, 3),
+        ];
+        for &(vx, vy, tint) in &BURST {
+            self.particles.push(BowParticle {
+                x: mx,
+                y: my,
+                vx: vx * dir,
+                vy,
+                w: 2.0,
+                h: 2.0,
+                life: 10,
+                max_life: 10,
+                tint,
+            });
+        }
+    }
+
+    fn spawn_impact_burst(&mut self, ix: f32, iy: f32, dir: f32) {
+        const BURST: [(f32, f32, u8); 6] = [
+            (-1.3, -1.1, 0),
+            (-1.3, 1.1, 1),
+            (-0.6, -1.5, 3),
+            (-0.6, 1.5, 0),
+            (0.5, -0.8, 1),
+            (0.5, 0.8, 3),
+        ];
+        for &(vx, vy, tint) in &BURST {
+            self.particles.push(BowParticle {
+                x: ix,
+                y: iy,
+                vx: vx * dir,
+                vy,
+                w: 2.0,
+                h: 2.0,
+                life: 12,
+                max_life: 12,
+                tint,
+            });
+        }
+    }
+
+    fn step(&mut self, game: &Game) -> Option<BowSfx> {
+        for pt in &mut self.particles {
+            pt.x += pt.vx;
+            pt.y += pt.vy;
+            pt.vx *= 0.90;
+            pt.vy *= 0.90;
+            pt.life = pt.life.saturating_sub(1);
+        }
+        self.particles.retain(|pt| pt.life > 0);
+        self.ready_flash = self.ready_flash.saturating_sub(1);
+
+        let p = &game.state.player;
+        let pcx = p.x as f32 / SUB as f32 + game.feel.player_w as f32 * 0.5;
+        let pcy = p.y as f32 / SUB as f32 + game.player_h_px() as f32 * 0.5;
+        let curr_arrows = snapshot_arrows(game);
+        let mut sfx = None;
+
+        // 1. Powerup pickup / loss.
+        if self.prev_powerup != Powerup::StarlightBow && p.powerup == Powerup::StarlightBow {
+            self.spawn_pickup_burst(pcx, pcy, false);
+            sfx = Some(BowSfx::Pickup);
+        } else if self.prev_powerup == Powerup::StarlightBow
+            && p.powerup == Powerup::None
+            && p.invuln > 0
+        {
+            self.spawn_pickup_burst(pcx, pcy, true);
+            sfx = Some(BowSfx::PowerLoss);
+        }
+
+        // 2. Shot fired (detect via monotonic next_arrow_id so even point-blank same-frame hits fire VFX/SFX).
+        if game.state.next_arrow_id > self.prev_next_arrow_id {
+            let dir = if p.facing < 0 { -1.0 } else { 1.0 };
+            let my = if p.crouching {
+                p.y as f32 / SUB as f32 + 8.0
+            } else {
+                p.y as f32 / SUB as f32 + 15.0
+            };
+            let mx = pcx + dir * 10.0;
+            self.spawn_muzzle_sparks(mx, my, dir);
+            // If the newly spawned arrow already impacted on frame 0 (point-blank wall/enemy), spark too.
+            if !curr_arrows.iter().any(|a| a.id == game.state.next_arrow_id) {
+                self.spawn_impact_burst(mx + dir * 4.0, my, dir);
+            }
+            if sfx.is_none() {
+                sfx = Some(BowSfx::Shoot);
+            }
+        }
+
+        // 3. Detect arrows that impacted a wall/stone/enemy since last frame.
+        let level_w = game.level.width_px() as f32;
+        let prev_arrows = std::mem::take(&mut self.prev_arrows);
+        for old in &prev_arrows {
+            if curr_arrows.iter().any(|c| c.id == old.id) {
+                continue;
+            }
+            // Skip natural range expiration or off-level-edge despawn.
+            if old.life > 1 && old.cx > 4.0 && old.cx < level_w - 4.0 {
+                let dir = if old.facing < 0 { -1.0 } else { 1.0 };
+                self.spawn_impact_burst(old.cx + dir * 4.0, old.cy, dir);
+                if sfx.is_none() {
+                    sfx = Some(BowSfx::Hit);
+                }
+            }
+        }
+
+        // 4. Subtle starlight comet trail behind in-flight arrows.
+        if game.state.status == Status::Playing && game.state.frame.is_multiple_of(2) {
+            for a in &curr_arrows {
+                let dir = if a.facing < 0 { -1.0 } else { 1.0 };
+                let jitter = (((game.state.frame / 2) + u64::from(a.id)) % 3) as f32 - 1.0;
+                self.particles.push(BowParticle {
+                    x: a.cx - dir * 5.0,
+                    y: a.cy + jitter * 1.5,
+                    vx: -dir * 0.45,
+                    vy: jitter * 0.12,
+                    w: 2.0,
+                    h: 1.0,
+                    life: 9,
+                    max_life: 9,
+                    tint: if (game.state.frame / 2).is_multiple_of(2) {
+                        0
+                    } else {
+                        1
+                    },
+                });
+            }
+        }
+
+        // 5. Cooldown finished glint.
+        if self.prev_cooldown > 0
+            && p.bow_cooldown == 0
+            && p.powerup == Powerup::StarlightBow
+            && game.state.status == Status::Playing
+        {
+            self.ready_flash = 10;
+            self.particles.push(BowParticle {
+                x: pcx,
+                y: p.y as f32 / SUB as f32 - 4.0,
+                vx: 0.0,
+                vy: -0.55,
+                w: 2.0,
+                h: 2.0,
+                life: 10,
+                max_life: 10,
+                tint: 0,
+            });
+            if sfx.is_none() {
+                sfx = Some(BowSfx::Ready);
+            }
+        }
+
+        self.prev_powerup = p.powerup;
+        self.prev_cooldown = p.bow_cooldown;
+        self.prev_next_arrow_id = game.state.next_arrow_id;
+        self.prev_arrows = curr_arrows;
+        sfx
+    }
+
+    fn draw(&self, cx: i32, cy: i32) {
+        let (cxf, cyf) = (cx as f32, cy as f32);
+        for pt in &self.particles {
+            let alpha = (pt.life as f32 / pt.max_life.max(1) as f32).clamp(0.0, 1.0) * 0.90;
+            let col = match pt.tint {
+                0 => Color::new(0.99, 0.91, 0.50, alpha), // starlight gold
+                1 => Color::new(0.68, 0.92, 1.0, alpha),  // celestial aqua
+                2 => Color::new(0.41, 0.78, 0.48, alpha), // woodland emerald
+                _ => Color::new(1.0, 1.0, 0.98, alpha),   // pure starlight white
+            };
+            draw_rectangle((pt.x - cxf).floor(), (pt.y - cyf).floor(), pt.w, pt.h, col);
+        }
+    }
+}
+
+fn snapshot_arrows(game: &Game) -> Vec<ArrowSnap> {
+    game.state
+        .arrows
+        .iter()
+        .map(|a| ArrowSnap {
+            id: a.id,
+            cx: (a.x + ARROW_W_PX * SUB / 2) as f32 / SUB as f32,
+            cy: (a.y + ARROW_H_PX * SUB / 2) as f32 / SUB as f32,
+            facing: a.facing,
+            life: a.life,
+        })
+        .collect()
 }
 
 /// Synthesize a crisp, light stone click-drop when an immediate-drop platform releases.
@@ -1770,6 +2152,8 @@ fn snapshot_entity(game: &Game, e: &Entity) -> EntitySnap {
 /// Frontend-only visual & audio feedback when enemies are defeated or compacted into a shell.
 struct DefeatFx {
     prev: Vec<EntitySnap>,
+    prev_arrows: Vec<ArrowSnap>,
+    prev_next_arrow_id: u32,
     tumbles: Vec<TumbleCorpse>,
     squishes: Vec<SquishCorpse>,
     flashes: Vec<ImpactFlash>,
@@ -1782,6 +2166,8 @@ impl DefeatFx {
     fn new() -> Self {
         Self {
             prev: Vec::new(),
+            prev_arrows: Vec::new(),
+            prev_next_arrow_id: 0,
             tumbles: Vec::new(),
             squishes: Vec::new(),
             flashes: Vec::new(),
@@ -1806,6 +2192,8 @@ impl DefeatFx {
     }
 
     fn sync(&mut self, game: &Game) {
+        self.prev_arrows = snapshot_arrows(game);
+        self.prev_next_arrow_id = game.state.next_arrow_id;
         self.prev = game
             .state
             .entities
@@ -1814,7 +2202,7 @@ impl DefeatFx {
                 !game.level.defs[&e.kind].platform
                     && !matches!(
                         e.kind.as_str(),
-                        "bouncer" | "hidden_bouncer" | "moonwing_cloak"
+                        "bouncer" | "hidden_bouncer" | "moonwing_cloak" | "starlight_bow"
                     )
             })
             .map(|e| snapshot_entity(game, e))
@@ -1986,7 +2374,11 @@ impl DefeatFx {
         }
         self.particles.retain(|pt| pt.life > 0);
 
-        // Snapshot current entities to compare against previous frame (skipping platforms and bouncers).
+        // Snapshot current entities to compare against previous frame (skipping platforms and pickups).
+        let curr_arrows = snapshot_arrows(game);
+        let prev_arrows = std::mem::replace(&mut self.prev_arrows, curr_arrows.clone());
+        let arrow_fired_this_frame = game.state.next_arrow_id > self.prev_next_arrow_id;
+        self.prev_next_arrow_id = game.state.next_arrow_id;
         let curr: Vec<EntitySnap> = game
             .state
             .entities
@@ -1995,7 +2387,7 @@ impl DefeatFx {
                 !game.level.defs[&e.kind].platform
                     && !matches!(
                         e.kind.as_str(),
-                        "bouncer" | "hidden_bouncer" | "moonwing_cloak"
+                        "bouncer" | "hidden_bouncer" | "moonwing_cloak" | "starlight_bow"
                     )
             })
             .map(|e| snapshot_entity(game, e))
@@ -2039,6 +2431,37 @@ impl DefeatFx {
                     let dist2 = dx * dx + dy * dy;
                     if killer.is_none_or(|k| dist2 < k.4) {
                         killer = Some((cand.id, cand.cx, cand.cy, cand.vx, dist2));
+                    }
+                }
+            }
+            // If this removed entity was struck by a Starlight Arrow (either an in-flight arrow
+            // that disappeared this frame, or a point-blank arrow fired this frame), give it a
+            // crisp knock-burst and tumble along the arrow's trajectory.
+            if killer.is_none() {
+                for a in &prev_arrows {
+                    if curr_arrows.iter().any(|live| live.id == a.id) {
+                        continue;
+                    }
+                    let dir = if a.facing < 0 { -1.0 } else { 1.0 };
+                    let pred_x = a.cx + dir * 5.5;
+                    let dx = pred_x - old.cx;
+                    let dy = a.cy - old.cy;
+                    if dx.abs() <= 24.0 && dy.abs() <= 20.0 {
+                        let dist2 = dx * dx + dy * dy;
+                        if killer.is_none_or(|k| dist2 < k.4) {
+                            killer = Some((0, pred_x, a.cy, dir * 5.5, dist2));
+                        }
+                    }
+                }
+                if killer.is_none() && arrow_fired_this_frame {
+                    let p = &game.state.player;
+                    let dir = if p.facing < 0 { -1.0 } else { 1.0 };
+                    let pcx = (p.x + game.feel.player_w * SUB / 2) as f32 / SUB as f32;
+                    let ay = (p.y as f32 / SUB as f32) + if p.crouching { 8.5 } else { 15.5 };
+                    let dx = (old.cx - pcx) * dir;
+                    let dy = ay - old.cy;
+                    if (-4.0..=30.0).contains(&dx) && dy.abs() <= 20.0 {
+                        killer = Some((0, pcx + dir * 10.0, ay, dir * 5.5, dx * dx + dy * dy));
                     }
                 }
             }
@@ -3580,7 +4003,7 @@ fn draw_coin_hud(game: &Game, art: &Art) {
     );
     draw_hud_text(&count_text, icon_x + 15.0, 12.0, 16.0);
 
-    // Top-left (next to timer): miniature Moonwing Cloak icon when equipped.
+    // Top-left (next to timer): miniature powerup icon when equipped.
     if game.state.player.powerup == Powerup::Moonwing {
         let bx = 48.0;
         let by = 3.0;
@@ -3599,6 +4022,34 @@ fn draw_coin_hud(game: &Game, art: &Art) {
         draw_rectangle(bx + 3.0, by + 2.0, 6.0, 2.0, hi);
         draw_rectangle(bx + 2.0, by + 7.0, 8.0, 1.0, gold);
         draw_rectangle(bx + 5.0, by + 3.0, 2.0, 2.0, gold);
+    } else if game.state.player.powerup == Powerup::StarlightBow {
+        let bx = 47.0;
+        let by = 2.0;
+        draw_texture(&art.starlight_bow.hud_icon, bx, by, WHITE);
+        // Compact 1-second cooldown recharge bar beneath the bow icon.
+        let max_cd = game.feel.bow_cooldown_frames.max(1) as f32;
+        let ready_frac = 1.0 - (game.state.player.bow_cooldown as f32 / max_cd).clamp(0.0, 1.0);
+        let bar_w = 14.0;
+        let fill_w = (bar_w * ready_frac).round();
+        draw_rectangle(
+            bx,
+            by + 13.0,
+            bar_w,
+            2.0,
+            Color::new(0.12, 0.24, 0.18, 0.85),
+        );
+        if fill_w > 0.0 {
+            let fill_col = if game.state.player.bow_cooldown == 0 {
+                if (game.state.frame / 16).is_multiple_of(2) {
+                    Color::new(1.0, 0.96, 0.72, 1.0)
+                } else {
+                    Color::new(0.97, 0.80, 0.30, 1.0)
+                }
+            } else {
+                Color::new(0.42, 0.78, 0.50, 0.95)
+            };
+            draw_rectangle(bx, by + 13.0, fill_w, 2.0, fill_col);
+        }
     }
 }
 
@@ -4023,6 +4474,162 @@ fn draw_gliding_fox(art: &Art, x: f32, feet_y: f32, p: &Player, frame: u64, tint
     }
 }
 
+/// Draw the shimmering Starlight Bow pickup item (16x16 soft-contour pixel art).
+fn draw_starlight_bow_pickup(art: &Art, x: f32, y: f32, frame: u64) {
+    let bob = ((frame as f32) * 0.09).sin() * 2.0;
+    let bx = x.floor() - 1.0;
+    let by = (y + bob).floor() - 1.0;
+
+    // Subtle warm starlight-emerald aura behind the bow.
+    let pulse = 0.22 + 0.08 * ((frame as f32) * 0.12).sin();
+    draw_rectangle(
+        bx + 1.0,
+        by + 2.0,
+        14.0,
+        12.0,
+        Color::new(0.52, 0.88, 0.66, pulse * 0.36),
+    );
+    let idx = ((frame / 12) as usize) % art.starlight_bow.pickup.len();
+    draw_texture(&art.starlight_bow.pickup[idx], bx, by, WHITE);
+}
+
+/// Frames after firing during which Luna displays her extended Starlight Bow draw/release pose.
+const BOW_SHOOT_POSE_FRAMES: u8 = 14;
+
+fn bow_shoot_pose_frame(p: &Player, max_cooldown: u8) -> Option<usize> {
+    if p.powerup != Powerup::StarlightBow || p.bow_cooldown == 0 {
+        return None;
+    }
+    let elapsed = max_cooldown.saturating_sub(p.bow_cooldown);
+    if elapsed >= BOW_SHOOT_POSE_FRAMES {
+        return None;
+    }
+    Some(match elapsed {
+        0..=2 => 0,
+        3..=8 => 1,
+        _ => 2,
+    })
+}
+
+/// Draw the slung quiver & crescent bow tip peeking behind Luna when Starlight Bow is equipped
+/// and she is not actively firing or crouching.
+fn draw_worn_starlight_bow_back(
+    art: &Art,
+    x: f32,
+    feet_y: f32,
+    p: &Player,
+    max_cooldown: u8,
+    tint: Color,
+) {
+    if p.crouching || p.sliding || bow_shoot_pose_frame(p, max_cooldown).is_some() {
+        return;
+    }
+    let facing_left = p.facing < 0;
+    let draw_x = if facing_left { x + 8.0 } else { x - 6.0 };
+    let draw_y = feet_y - 20.0;
+    draw_texture_ex(
+        &art.starlight_bow.back_quiver,
+        draw_x,
+        draw_y,
+        tint,
+        DrawTextureParams {
+            flip_x: facing_left,
+            ..Default::default()
+        },
+    );
+}
+
+/// Draw Luna's feathered forest-emerald ranger cap and (while firing) the Starlight Bow release
+/// overlay on top of her fox sprite.
+#[allow(clippy::too_many_arguments)]
+fn draw_worn_starlight_bow_front(
+    art: &Art,
+    x: f32,
+    feet_y: f32,
+    p: &Player,
+    fox_frame: usize,
+    max_cooldown: u8,
+    frame: u64,
+    tint: Color,
+) {
+    let facing_left = p.facing < 0;
+    let feather_flutter = if p.vx.abs() > 80 || !p.on_ground {
+        ((frame / 6) as usize) % art.starlight_bow.cap.len()
+    } else {
+        ((frame / 28) as usize) % art.starlight_bow.cap.len()
+    };
+    let (cap_x, cap_y) = if p.crouching {
+        (if facing_left { x - 1.0 } else { x - 7.0 }, feet_y - 22.0)
+    } else if p.sliding {
+        (if facing_left { x - 1.0 } else { x - 7.0 }, feet_y - 25.0)
+    } else {
+        let head_bob = match fox_frame {
+            1 | 3 | 12 => 1.0,
+            5 | 14 => -1.0,
+            _ => 0.0,
+        };
+        (
+            if facing_left { x - 2.0 } else { x - 6.0 },
+            feet_y - 31.0 + head_bob,
+        )
+    };
+    draw_texture_ex(
+        &art.starlight_bow.cap[feather_flutter],
+        cap_x,
+        cap_y,
+        tint,
+        DrawTextureParams {
+            flip_x: facing_left,
+            ..Default::default()
+        },
+    );
+
+    if let Some(shoot_idx) = bow_shoot_pose_frame(p, max_cooldown)
+        && p.carrying.is_none()
+        && !p.sliding
+    {
+        let (bow_x, bow_y) = if p.crouching {
+            (if facing_left { x - 15.0 } else { x + 9.0 }, feet_y - 15.0)
+        } else {
+            (if facing_left { x - 16.0 } else { x + 10.0 }, feet_y - 19.0)
+        };
+        draw_texture_ex(
+            &art.starlight_bow.bow_shoot[shoot_idx],
+            bow_x,
+            bow_y,
+            tint,
+            DrawTextureParams {
+                flip_x: facing_left,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+/// Draw all straight-flying Starlight Arrows currently in flight.
+fn draw_starlight_arrows(game: &Game, art: &Art, cx: i32, cy: i32) {
+    let idx = ((game.state.frame / 4) as usize) % art.starlight_bow.arrow.len();
+    let tex = &art.starlight_bow.arrow[idx];
+    for arrow in &game.state.arrows {
+        let ax = (arrow.x.div_euclid(SUB) - cx) as f32;
+        let ay = (arrow.y.div_euclid(SUB) - cy) as f32;
+        let flip_x = arrow.facing < 0;
+        // Center the 16x9 sprite over the 10x5 hitbox (extending the glowing fletching slightly behind).
+        let draw_x = if flip_x { ax - 1.0 } else { ax - 5.0 };
+        let draw_y = ay - 2.0;
+        draw_texture_ex(
+            tex,
+            draw_x,
+            draw_y,
+            WHITE,
+            DrawTextureParams {
+                flip_x,
+                ..Default::default()
+            },
+        );
+    }
+}
+
 fn draw_entity(game: &Game, art: &Art, defeat_fx: &DefeatFx, e: &Entity, cx: i32, cy: i32) {
     let s = &game.state;
     let (x, y) = (
@@ -4168,6 +4775,9 @@ fn draw_entity(game: &Game, art: &Art, defeat_fx: &DefeatFx, e: &Entity, cx: i32
         "moonwing_cloak" => {
             draw_moonwing_pickup(art, x, y, s.frame);
         }
+        "starlight_bow" => {
+            draw_starlight_bow_pickup(art, x, y, s.frame);
+        }
         _ => {
             let def = &game.level.defs[&e.kind];
             draw_rectangle(x, y, game.entity_w_px(e) as f32, def.h as f32, MAGENTA);
@@ -4203,6 +4813,7 @@ fn draw_world(
     coin_fx: &CoinFx,
     bouncer_fx: &BouncerFx,
     moonwing_fx: &MoonwingFx,
+    bow_fx: &StarlightBowFx,
     player_death_fx: &PlayerDeathFx,
     level_clear_fx: &LevelClearFx,
 ) {
@@ -4406,6 +5017,15 @@ fn draw_world(
         } else {
             if p.powerup == Powerup::Moonwing {
                 draw_worn_moonwing_cloak(art, x, feet_y, p, s.frame, fox_tint);
+            } else if p.powerup == Powerup::StarlightBow {
+                draw_worn_starlight_bow_back(
+                    art,
+                    x,
+                    feet_y,
+                    p,
+                    game.feel.bow_cooldown_frames,
+                    fox_tint,
+                );
             }
             let fox_frame = player_fox_frame(game);
             draw_texture_ex(
@@ -4419,6 +5039,18 @@ fn draw_world(
                     ..Default::default()
                 },
             );
+            if p.powerup == Powerup::StarlightBow {
+                draw_worn_starlight_bow_front(
+                    art,
+                    x,
+                    feet_y,
+                    p,
+                    fox_frame,
+                    game.feel.bow_cooldown_frames,
+                    s.frame,
+                    fox_tint,
+                );
+            }
         }
 
         if let Some(id) = p.carrying
@@ -4431,10 +5063,12 @@ fn draw_world(
         }
     }
 
+    draw_starlight_arrows(game, art, cx, cy);
     defeat_fx.draw(art, cx, cy);
     coin_fx.draw(cx, cy);
     bouncer_fx.draw(cx, cy);
     moonwing_fx.draw(cx, cy);
+    bow_fx.draw(cx, cy);
     player_death_fx.draw(art, cx, cy);
     level_clear_fx.draw(art, cx, cy);
 }
@@ -4621,6 +5255,7 @@ async fn main() {
     let mut platform_fx = PlatformFx::new(&game);
     let mut bouncer_fx = BouncerFx::new(&game);
     let mut moonwing_fx = MoonwingFx::new(&game);
+    let mut bow_fx = StarlightBowFx::new(&game);
     let mut player_death_fx = PlayerDeathFx::new(&game);
     let mut level_clear_fx = LevelClearFx::new(&game);
 
@@ -4671,6 +5306,18 @@ async fn main() {
         .await
         .ok();
     let moonwing_loss_sfx = load_sound_from_bytes(&synthesize_moonwing_loss_sfx_wav())
+        .await
+        .ok();
+    let bow_pickup_sfx = load_sound_from_bytes(&synthesize_bow_pickup_sfx_wav())
+        .await
+        .ok();
+    let bow_shoot_sfx = load_sound_from_bytes(&synthesize_bow_shoot_sfx_wav())
+        .await
+        .ok();
+    let bow_hit_sfx = load_sound_from_bytes(&synthesize_bow_hit_sfx_wav())
+        .await
+        .ok();
+    let bow_ready_sfx = load_sound_from_bytes(&synthesize_bow_ready_sfx_wav())
         .await
         .ok();
     let map_step_sfx = load_sound_from_bytes(&synthesize_map_step_sfx_wav())
@@ -4779,6 +5426,7 @@ async fn main() {
                             platform_fx.reset(&game);
                             bouncer_fx.reset(&game);
                             moonwing_fx.reset(&game);
+                            bow_fx.reset(&game);
                             player_death_fx.reset(&game);
                             level_clear_fx.reset(&game);
                             recording.clear();
@@ -4839,6 +5487,7 @@ async fn main() {
                                 platform_fx.reset(&game);
                                 bouncer_fx.reset(&game);
                                 moonwing_fx.reset(&game);
+                                bow_fx.reset(&game);
                                 player_death_fx.reset(&game);
                                 level_clear_fx.reset(&game);
                                 recording.clear();
@@ -4865,6 +5514,7 @@ async fn main() {
                         platform_fx.reset(&game);
                         bouncer_fx.reset(&game);
                         moonwing_fx.reset(&game);
+                        bow_fx.reset(&game);
                         player_death_fx.reset(&game);
                         level_clear_fx.reset(&game);
                         recording.clear();
@@ -4896,6 +5546,7 @@ async fn main() {
                         platform_fx.reset(&game);
                         bouncer_fx.reset(&game);
                         moonwing_fx.reset(&game);
+                        bow_fx.reset(&game);
                         player_death_fx.reset(&game);
                         level_clear_fx.reset(&game);
                         recording.clear();
@@ -5067,6 +5718,16 @@ async fn main() {
                             };
                             play_sfx(sound, music.muted, MOONWING_SFX_VOLUME);
                         }
+                        if let Some(bsfx) = bow_fx.step(&game) {
+                            let (sound, vol) = match bsfx {
+                                BowSfx::Pickup => (bow_pickup_sfx.as_ref(), BOW_SFX_VOLUME),
+                                BowSfx::Shoot => (bow_shoot_sfx.as_ref(), BOW_SFX_VOLUME),
+                                BowSfx::Hit => (bow_hit_sfx.as_ref(), BOW_SFX_VOLUME * 0.85),
+                                BowSfx::Ready => (bow_ready_sfx.as_ref(), BOW_SFX_VOLUME * 0.45),
+                                BowSfx::PowerLoss => (moonwing_loss_sfx.as_ref(), BOW_SFX_VOLUME),
+                            };
+                            play_sfx(sound, music.muted, vol);
+                        }
                         if let Some(death_sfx) = player_death_fx.step(&game) {
                             let sound = match death_sfx {
                                 PlayerDeathSfx::Hit => player_hit_sfx.as_ref(),
@@ -5125,6 +5786,7 @@ async fn main() {
                     &coin_fx,
                     &bouncer_fx,
                     &moonwing_fx,
+                    &bow_fx,
                     &player_death_fx,
                     &level_clear_fx,
                 );
@@ -5769,9 +6431,10 @@ mod tests {
     fn embedded_worlds_levels_pause_menu_and_map_sfx_are_valid() {
         let loaded = load_embedded();
         assert_eq!(loaded.worlds.len(), 2);
-        assert_eq!(loaded.levels.len(), 5);
+        assert_eq!(loaded.levels.len(), 6);
         assert!(loaded.world("sunlit-meadow").is_some());
         assert!(loaded.world("moonlit-ridge").is_some());
+        assert!(loaded.levels.contains_key("starlight-range"));
 
         let mut menu = PauseMenu::new();
         assert!(!menu.open);
@@ -5801,6 +6464,10 @@ mod tests {
             synthesize_moonwing_glide_sfx_wav(),
             synthesize_moonwing_brake_sfx_wav(),
             synthesize_moonwing_loss_sfx_wav(),
+            synthesize_bow_pickup_sfx_wav(),
+            synthesize_bow_shoot_sfx_wav(),
+            synthesize_bow_hit_sfx_wav(),
+            synthesize_bow_ready_sfx_wav(),
         ] {
             assert_eq!(&wav[0..4], b"RIFF");
             assert_eq!(&wav[8..12], b"WAVE");
@@ -5910,6 +6577,49 @@ mod tests {
         assert!(events.contains(&MoonwingSfx::Pickup), "saw {events:?}");
         assert!(events.contains(&MoonwingSfx::GlideStart), "saw {events:?}");
         assert!(events.contains(&MoonwingSfx::BrakeStart), "saw {events:?}");
+        assert!(saw_particles);
+    }
+
+    #[test]
+    fn starlight_bow_fx_triggers_pickup_shoot_hit_and_ready_sfx() {
+        let loaded = load_embedded();
+        let ron = "(id: \"t\", name: \"T\", legend: { 'w': \"walker\" }, entities: [(kind: \"starlight_bow\", x: Some(4), y: Some(2))], rows: [\"........................................\", \"........................................\", \"..P...........w........................G\", \"########################################\"])";
+        let level = Arc::new(Level::parse(ron, embedded::ENTITIES).unwrap());
+        let mut game = Game::new(level, loaded.feel.clone(), 0, &loaded.scripts);
+        let mut fx = StarlightBowFx::new(&game);
+
+        let mut events = Vec::new();
+        let mut saw_particles = false;
+        for _ in 0..40 {
+            game.step(Buttons::RIGHT, &loaded.scripts);
+            if let Some(sfx) = fx.step(&game) {
+                events.push(sfx);
+            }
+            if !fx.particles.is_empty() {
+                saw_particles = true;
+            }
+            if game.state.player.powerup == Powerup::StarlightBow {
+                break;
+            }
+        }
+        // Tap Run to fire, then let the arrow hit the walker and let the 1s cooldown finish.
+        game.step(Buttons::RUN, &loaded.scripts);
+        if let Some(sfx) = fx.step(&game) {
+            events.push(sfx);
+        }
+        for _ in 0..65 {
+            game.step(Buttons::NONE, &loaded.scripts);
+            if let Some(sfx) = fx.step(&game) {
+                events.push(sfx);
+            }
+            if !fx.particles.is_empty() {
+                saw_particles = true;
+            }
+        }
+        assert!(events.contains(&BowSfx::Pickup), "saw {events:?}");
+        assert!(events.contains(&BowSfx::Shoot), "saw {events:?}");
+        assert!(events.contains(&BowSfx::Hit), "saw {events:?}");
+        assert!(events.contains(&BowSfx::Ready), "saw {events:?}");
         assert!(saw_particles);
     }
 }

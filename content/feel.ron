@@ -75,4 +75,9 @@
     hurt_invuln_frames: 90,       // 1.5s invulnerability after losing powerup
     hurt_knockback_vx: 384,       // 1.50 px/frame knockback away from hazard
     hurt_knockback_vy: 640,       // 2.50 px/frame defensive hop
+
+    // Starlight Bow straight-shooting ranged weapon (tap Run to fire, 1.0s cooldown).
+    bow_cooldown_frames: 60,      // 1.00s cooldown at 60 Hz
+    bow_arrow_speed: 1408,        // 5.50 px/frame crisp straight horizontal bolt
+    bow_arrow_lifetime: 75,       // ~412 px (~1.6 screens) max range
 )

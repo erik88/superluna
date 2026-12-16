@@ -1,0 +1,120 @@
+// Starlight Range: dedicated playtest course showcasing the Starlight Bow powerup across
+// five brisk acts — an opening shooting gallery, a crouch-shot hollow & high road split,
+// skyward birds & hoppers for mid-air aim, a moving-platform roller gauntlet, and an
+// archery ridge finale.
+(
+    id: "starlight-range",
+    name: "Starlight Range",
+    music: Some("02-whimsical-hillside.mp3"),
+    legend: { 'w': "walker", 'h': "hopper", 'r': "roller" },
+    slopes: [
+        // Act 5 gentle 2:1 ridge ascent from Tier 1 (row 13) up to Tier 2 (row 11)
+        (x: 106, y: 12, rise: 2, dir: 1, grade: Gentle),
+    ],
+    semisolids: [
+        // Act 1 scenic woodland hill backdrop & optional high vantage
+        (x: 6, y: 10, w: 9, h: 5, style: "meadow", left_slope: Gentle(2), right_slope: Steep(2)),
+        // Act 2 high moss canopy arching over the crouch-shot hollow mound
+        (x: 35, y: 8, w: 11, h: 4, style: "moss", left_slope: Gentle(2), right_slope: Steep(2)),
+        // Act 3 mid-left timber lookout for jump-shots
+        (x: 63, y: 11, w: 6, h: 4, style: "timber"),
+        // Act 3 right-side meadow rise leading up toward the valley launch cliff
+        (x: 71, y: 12, w: 5, h: 3, style: "meadow", left_slope: Steep(2)),
+        // Act 5 timber archery perch bridging Tier 2 up toward the Moon Coin #3 crown
+        (x: 110, y: 8, w: 7, h: 3, style: "timber"),
+    ],
+    entities: [
+        // Act 1: Starlight Bow right on the opening terrace for immediate shooting
+        (kind: "starlight_bow", x: Some(5), y: Some(14)),
+        // Act 2 -> Act 3 transition: spare Starlight Bow on the safe rejoin terrace
+        (kind: "starlight_bow", x: Some(50), y: Some(14)),
+        // Act 3: Spring bouncer boosting onto the timber lookout & high sky platform
+        (kind: "bouncer", x: Some(61), y: Some(14)),
+        // Act 3: Low-mid bird patrol ideal for practicing mid-air jump-shots
+        (
+            kind: "bird",
+            path: Some((
+                points: [(62, 9), (70, 9)],
+                mode: PingPong,
+                speed: Some(144),
+                pause_frames: 14,
+            )),
+        ),
+        // Act 3: High swooping bird guarding Moon Coin #2 above the sky platform
+        (
+            kind: "bird",
+            path: Some((
+                points: [(66, 5), (71, 6), (76, 5)],
+                mode: PingPong,
+                speed: Some(168),
+                smooth: true,
+            )),
+        ),
+        // Act 4: First valley shuttle crossing toward the mid-valley roller pier
+        (
+            kind: "moving_platform",
+            width_tiles: Some(3),
+            path: Some((
+                points: [(80, 14), (83, 14)],
+                mode: PingPong,
+                speed: Some(112),
+                pause_frames: 14,
+                track: true,
+            )),
+        ),
+        // Act 4: Spare Starlight Bow on the mid-valley pier
+        (kind: "starlight_bow", x: Some(86), y: Some(13)),
+        // Act 4: Second valley shuttle climbing gently toward the Act 5 ridge base
+        (
+            kind: "moving_platform",
+            width_tiles: Some(3),
+            path: Some((
+                points: [(94, 14), (97, 13)],
+                mode: PingPong,
+                speed: Some(112),
+                pause_frames: 14,
+                track: true,
+            )),
+        ),
+        // Act 4: Swooping valley bird above the second moving platform
+        (
+            kind: "bird",
+            path: Some((
+                points: [(89, 8), (94, 10), (99, 8)],
+                mode: PingPong,
+                speed: Some(160),
+                smooth: true,
+            )),
+        ),
+        // Act 5: High ridge bird guarding Moon Coin #3 on the summit crown
+        (
+            kind: "bird",
+            path: Some((
+                points: [(108, 4), (114, 3), (119, 4)],
+                mode: PingPong,
+                speed: Some(176),
+                smooth: true,
+            )),
+        ),
+    ],
+    rows: [
+        "................................................................................................................................",
+        "................................................................................................................................",
+        "................................................................................................................................",
+        "................................................................................................................................",
+        "..................................................................................................................O.........G...",
+        "................................................................................................................====........G...",
+        "............................................................................................................................G...",
+        ".......................................oooo........................o.O.o.......................................oo...........G...",
+        "..................................................................======.................................................w..G...",
+        "..........ooo................................................................................................o.........#########",
+        "..................................................................h........................................oo....w...h.#########",
+        ".........................................w...............................oo...............................o...##################",
+        "....................ooo.......===.############...................................oo............oo.....r.......##################",
+        "........ooo..............w........############............................................r........#############################",
+        "..P...........w...##########........o..O..wo......................w......h..###......########......#############################",
+        "########################################################...####################......########......#############################",
+        "########################################################...####################......########......#############################",
+        "########################################################...####################......########......#############################",
+    ],
+)

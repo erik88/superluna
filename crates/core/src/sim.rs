@@ -24,6 +24,8 @@ pub enum Powerup {
     None,
     /// Moonwing Cloak: Jump-hold slow-fall, Run+L/R progressive horizontal gliding, and 1-hit buffer.
     Moonwing,
+    /// Starlight Bow: tap Run to fire a straight-shooting Starlight Arrow (1s cooldown) + 1-hit buffer.
+    StarlightBow,
 }
 
 impl Powerup {
@@ -35,6 +37,7 @@ impl Powerup {
         match self {
             Powerup::None => "",
             Powerup::Moonwing => "moonwing",
+            Powerup::StarlightBow => "starlight_bow",
         }
     }
 
@@ -42,9 +45,29 @@ impl Powerup {
         match name {
             "" | "none" => Some(Powerup::None),
             "moonwing" => Some(Powerup::Moonwing),
+            "starlight_bow" => Some(Powerup::StarlightBow),
             _ => None,
         }
     }
+}
+
+/// Starlight Arrow projectile hitbox size in pixels.
+pub const ARROW_W_PX: i32 = 10;
+pub const ARROW_H_PX: i32 = 5;
+
+/// Straight-flying Starlight Arrow projectile fired by the Starlight Bow powerup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StarlightArrow {
+    pub id: u32,
+    /// Top-left of the hitbox, sub-pixels.
+    pub x: i32,
+    pub y: i32,
+    /// Straight horizontal velocity, sub-pixels per frame.
+    pub vx: i32,
+    /// -1 left, 1 right.
+    pub facing: i32,
+    /// Remaining lifetime in frames before dissipating.
+    pub life: u16,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -52,6 +75,10 @@ fn is_false(v: &bool) -> bool {
 }
 
 fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
@@ -107,6 +134,9 @@ pub struct Player {
     /// Remaining invulnerability frames after losing a powerup to enemy damage.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub invuln: u8,
+    /// Remaining cooldown frames before the Starlight Bow can fire again (60 = 1.0s).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub bow_cooldown: u8,
 }
 
 impl Player {
@@ -171,6 +201,12 @@ pub struct State {
     /// Exit identifier reached when `status == Status::Won` (e.g. `"normal"` or `"secret"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub won_exit: Option<String>,
+    /// Active Starlight Arrows currently in flight.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arrows: Vec<StarlightArrow>,
+    /// Monotonic id counter for spawned Starlight Arrows.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub next_arrow_id: u32,
 }
 
 impl State {
@@ -734,6 +770,19 @@ fn box_hits_solid_any(
     box_hits_solid(level, x, y, w, h) || solids.iter().any(|&b| overlaps((x, y, w, h), b))
 }
 
+fn arrow_hits_solid_slope(level: &Level, x: i32, y: i32, w: i32, h: i32, facing: i32) -> bool {
+    let tip_x = if facing >= 0 { x + w - 1 } else { x };
+    let col = tip_x.div_euclid(TILE);
+    let mid_y = y + h / 2;
+    let row = mid_y.div_euclid(TILE);
+    if let Tile::Slope(kind) = level.tile(col, row) {
+        let lx = tip_x.rem_euclid(TILE);
+        let surface_y = row * TILE + kind.surface_offset(lx);
+        return mid_y >= surface_y;
+    }
+    false
+}
+
 /// Duration (frames) for a carried entity to cross over when the player flips direction.
 const CARRY_TURN_FRAMES: u8 = 8;
 
@@ -828,6 +877,7 @@ impl Game {
             slow_falling: false,
             air_run_released: false,
             invuln: 0,
+            bow_cooldown: 0,
         };
         let entities = level
             .spawns
@@ -878,6 +928,8 @@ impl Game {
                 moon_coins: 0,
                 collected_coins,
                 won_exit: None,
+                arrows: Vec::new(),
+                next_arrow_id: 0,
             },
         };
         let (cx, cy) = game.initial_camera();
@@ -961,15 +1013,18 @@ impl Game {
             self.feel.player_w * SUB,
             self.player_h_sub(),
         );
+        let prev_buttons = self.state.prev_buttons;
         self.step_player(buttons, &platforms);
         self.state.prev_buttons = buttons;
         let carry_events = self.step_carry(buttons, &world, scripts);
+        self.step_bow(buttons, prev_buttons);
         self.step_entities(&incoming, &platforms, &world, scripts, &mut emitted);
         if !carry_events.is_empty() {
             emitted.extend(carry_events);
         }
         self.state.pending_events = emitted;
         self.interact_entities(&world, scripts);
+        self.step_arrows();
         if self.state.status == Status::Playing {
             self.interact(buttons, prev_pbox, &world, scripts);
             self.collect_coins();
@@ -1921,6 +1976,7 @@ impl Game {
         self.state.player.glide_braking = false;
         self.state.player.slow_falling = false;
         self.state.player.air_run_released = false;
+        self.state.player.bow_cooldown = 0;
         if was_gliding && !self.state.player.crouching && !self.state.player.sliding {
             let can_stand = !box_hits_solid_any(
                 &self.level,
@@ -2186,8 +2242,35 @@ impl Game {
                     );
                 }
                 Command::GrantPowerup(name) => {
-                    if let Some(pw) = Powerup::from_name(&name) {
+                    if let Some(pw) = Powerup::from_name(&name)
+                        && self.state.player.powerup != pw
+                    {
+                        let was_gliding = self.state.player.gliding;
                         self.state.player.powerup = pw;
+                        self.state.player.gliding = false;
+                        self.state.player.glide_braking = false;
+                        self.state.player.slow_falling = false;
+                        self.state.player.air_run_released = false;
+                        self.state.player.bow_cooldown = 0;
+                        if was_gliding && !self.state.player.crouching && !self.state.player.sliding
+                        {
+                            let solids = self.solid_entity_boxes(None, false);
+                            let pw_sub = self.feel.player_w * SUB;
+                            let dh = (self.feel.player_h - self.feel.player_crouch_h) * SUB;
+                            let can_stand = !box_hits_solid_any(
+                                &self.level,
+                                &solids,
+                                self.state.player.x,
+                                self.state.player.y - dh,
+                                pw_sub,
+                                self.feel.player_h * SUB,
+                            );
+                            if can_stand {
+                                self.state.player.y -= dh;
+                            } else {
+                                self.state.player.crouching = true;
+                            }
+                        }
                     }
                 }
             }
@@ -2352,6 +2435,136 @@ impl Game {
             self.state.pending_events.extend(emitted);
         }
         self.retain_entities();
+    }
+
+    /// Tick Starlight Bow cooldown and spawn a straight-shooting Starlight Arrow on Run tap.
+    fn step_bow(&mut self, buttons: Buttons, prev_buttons: Buttons) {
+        let p = &mut self.state.player;
+        if p.powerup != Powerup::StarlightBow {
+            p.bow_cooldown = 0;
+            return;
+        }
+        if p.bow_cooldown > 0 {
+            p.bow_cooldown -= 1;
+        }
+        let run_tapped = buttons.has(Buttons::RUN) && !prev_buttons.has(Buttons::RUN);
+        if self.state.status != Status::Playing
+            || !run_tapped
+            || p.bow_cooldown > 0
+            || p.carrying.is_some()
+            || p.sliding
+        {
+            return;
+        }
+        let facing = if p.facing < 0 { -1 } else { 1 };
+        let pw = self.feel.player_w * SUB;
+        let aw = ARROW_W_PX * SUB;
+        let ax = if facing > 0 {
+            p.x + pw - 2 * SUB
+        } else {
+            p.x - aw + 2 * SUB
+        };
+        // Aligns vertically with Luna's bow hand and squarely strikes all ground enemies
+        // (walkers, hoppers, rollers) both while standing and crouching.
+        let ay = if p.crouching {
+            p.y + 6 * SUB
+        } else {
+            p.y + 13 * SUB
+        };
+        let next_id = self.state.next_arrow_id.saturating_add(1);
+        self.state.next_arrow_id = next_id;
+        self.state.arrows.push(StarlightArrow {
+            id: next_id,
+            x: ax,
+            y: ay,
+            vx: facing * self.feel.bow_arrow_speed,
+            facing,
+            life: self.feel.bow_arrow_lifetime,
+        });
+        p.bow_cooldown = self.feel.bow_cooldown_frames;
+    }
+
+    /// Advance active Starlight Arrows straight horizontally, defeating harmful enemies and
+    /// stopping cleanly on solid tiles, solid slopes, or solid entities (e.g. stones).
+    fn step_arrows(&mut self) {
+        if self.state.arrows.is_empty() {
+            return;
+        }
+        let aw = ARROW_W_PX * SUB;
+        let ah = ARROW_H_PX * SUB;
+        let max_x = self.level.width_px() * SUB;
+        let carrying = self.state.player.carrying;
+        let solid_entities = self.solid_entity_boxes(None, false);
+        let arrows = std::mem::take(&mut self.state.arrows);
+        let mut kept = Vec::with_capacity(arrows.len());
+        let mut defeated_any = false;
+
+        for mut arrow in arrows {
+            if arrow.life == 0 {
+                continue;
+            }
+            arrow.life -= 1;
+
+            // Sub-step horizontal travel in <= 4px increments so fast arrows never tunnel through
+            // narrow walls or enemies.
+            let total_dx = arrow.vx;
+            let max_step = 4 * SUB;
+            let steps = ((total_dx.abs() + max_step - 1) / max_step).max(1);
+            let mut moved = 0;
+            let mut consumed = false;
+
+            for step_i in 0..=steps {
+                if step_i > 0 {
+                    let target = (total_dx * step_i) / steps;
+                    arrow.x += target - moved;
+                    moved = target;
+                }
+                if arrow.x + aw < 0 || arrow.x > max_x {
+                    consumed = true;
+                    break;
+                }
+                let abox = (arrow.x, arrow.y, aw, ah);
+
+                // 1. Defeat the first overlapping harmful non-solid enemy.
+                for e in &mut self.state.entities {
+                    if carrying == Some(e.id) || e.vars.contains_key(REMOVED) {
+                        continue;
+                    }
+                    let def = &self.level.defs[&e.kind];
+                    if !def.harmful || def.solid {
+                        continue;
+                    }
+                    let ew = e.w_override.unwrap_or(def.w) * SUB;
+                    let ebox = (e.x, e.y, ew, def.h * SUB);
+                    if overlaps(abox, ebox) {
+                        e.vars.insert(REMOVED.into(), 1);
+                        defeated_any = true;
+                        consumed = true;
+                        break;
+                    }
+                }
+                if consumed {
+                    break;
+                }
+
+                // 2. Stop on solid tiles, solid entities (stones), or the solid half of slopes.
+                if box_hits_solid_any(&self.level, &solid_entities, abox.0, abox.1, abox.2, abox.3)
+                    || arrow_hits_solid_slope(&self.level, arrow.x, arrow.y, aw, ah, arrow.facing)
+                {
+                    consumed = true;
+                    break;
+                }
+            }
+
+            if !consumed && arrow.life > 0 {
+                kept.push(arrow);
+            }
+        }
+
+        self.state.arrows = kept;
+        if defeated_any {
+            self.retain_entities();
+        }
     }
 
     fn interact(

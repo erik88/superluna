@@ -1,0 +1,24 @@
+# replay v1
+level starlight-range
+seed 0
+inputs 12*RX 18*RJX 12*RX 72*RJX 6*RX 24*RJX 6*RX 6*RJX 6*RX 6*RJX 6*RX 36*RJX
+inputs 12*RX 24*RJX 12*RX 36*RJX 6*RX 36*RJX 6*RX 36*RJX 12*RX 6*RJX 6*RX 6*RJ
+inputs 6*R 6*RJ 18*RX 18*RJX 6*RX 6*RJX 6*RX 30*RJX 6*RX 6*RJX 6*RX 12*RJX
+inputs 6*RX 30*RJX 6*RX 12*RJX 6*RX 30*RJX 6*RX 36*RJX 6*RX 24*RJX 6*RX 84*RJX
+inputs 6*RX 48*RJX 12*RX
+check 60 2a71dd80e744e9fc
+check 120 9cf5efc6e53679f4
+check 180 80c3e16227259088
+check 240 51a4a884a8848d8d
+check 300 add4b14c9247cdde
+check 360 495ad84e0aef67bb
+check 420 96b0d34586742879
+check 480 cd25f00d05810a0a
+check 540 ac85dec17767c6bf
+check 600 43a62480fedabbc2
+check 660 568e65198032ccc9
+check 720 a493f514ec812a83
+check 780 e9cddbeb68648ff8
+check 840 7f3968ae5ea7455b
+check 852 03f9b93ba8c4cb41
+end won 852

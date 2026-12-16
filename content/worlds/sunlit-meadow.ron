@@ -8,6 +8,13 @@
     nodes: [
         (id: "camp", name: Some("Fox Camp"), x: 2, y: 11, kind: Marker),
         (
+            id: "starlight-range",
+            name: Some("Starlight Range"),
+            x: 2,
+            y: 8,
+            kind: Level(level_id: "starlight-range"),
+        ),
+        (
             id: "meadow-1",
             name: Some("Meadow 1"),
             x: 7,
@@ -41,6 +48,16 @@
         ),
     ],
     edges: [
+        (
+            id: "camp-to-range",
+            from: "camp",
+            to: "starlight-range",
+            waypoints: [(2, 10), (2, 9)],
+            from_dir: Some(Up),
+            to_dir: Some(Down),
+            unlock: Always,
+            style: Dirt,
+        ),
         (
             id: "camp-to-m1",
             from: "camp",

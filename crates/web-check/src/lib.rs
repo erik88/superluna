@@ -6,25 +6,27 @@ use superluna_headless::{Content, Replay};
 
 const FEEL: &str = include_str!("../../../content/feel.ron");
 const ENTITIES: &str = include_str!("../../../content/entities.ron");
-const LEVELS: [&str; 5] = [
+const LEVELS: [&str; 6] = [
     include_str!("../../../content/levels/meadow-1.ron"),
     include_str!("../../../content/levels/meadow-2.ron"),
     include_str!("../../../content/levels/meadow-secret.ron"),
     include_str!("../../../content/levels/moonlit-1.ron"),
     include_str!("../../../content/levels/moonlit-2.ron"),
+    include_str!("../../../content/levels/starlight-range.ron"),
 ];
 const WORLDS: [&str; 2] = [
     include_str!("../../../content/worlds/sunlit-meadow.ron"),
     include_str!("../../../content/worlds/moonlit-ridge.ron"),
 ];
-const REPLAYS: [&str; 5] = [
+const REPLAYS: [&str; 6] = [
     include_str!("../../../content/levels/meadow-1.replay"),
     include_str!("../../../content/levels/meadow-2.replay"),
     include_str!("../../../content/levels/meadow-secret.replay"),
     include_str!("../../../content/levels/moonlit-1.replay"),
     include_str!("../../../content/levels/moonlit-2.replay"),
+    include_str!("../../../content/levels/starlight-range.replay"),
 ];
-const SCRIPTS: [(&str, &str); 10] = [
+const SCRIPTS: [(&str, &str); 11] = [
     (
         "walker",
         include_str!("../../../content/scripts/walker.rhai"),
@@ -58,6 +60,10 @@ const SCRIPTS: [(&str, &str); 10] = [
     (
         "moonwing_cloak",
         include_str!("../../../content/scripts/moonwing_cloak.rhai"),
+    ),
+    (
+        "starlight_bow",
+        include_str!("../../../content/scripts/starlight_bow.rhai"),
     ),
 ];
 

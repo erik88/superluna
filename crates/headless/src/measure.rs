@@ -422,18 +422,32 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
             "moving_platform" => [216, 168, 84],
             "bouncer" | "hidden_bouncer" => [216, 94, 126],
             "moonwing_cloak" => [88, 96, 186],
+            "starlight_bow" => [72, 152, 92],
             _ => [255, 0, 255],
         };
         fill_rect(&mut buf, ex, ey, ew, def.h, col);
         if !def.platform
             && !matches!(
                 e.kind.as_str(),
-                "bouncer" | "hidden_bouncer" | "moonwing_cloak"
+                "bouncer" | "hidden_bouncer" | "moonwing_cloak" | "starlight_bow"
             )
         {
             fill_rect(&mut buf, ex + 3, ey + 3, 2, 2, WHITE);
             fill_rect(&mut buf, ex + ew - 5, ey + 3, 2, 2, WHITE);
         }
+    }
+
+    for arrow in &s.arrows {
+        let ax = arrow.x.div_euclid(SUB) - cx;
+        let ay = arrow.y.div_euclid(SUB) - cy;
+        fill_rect(
+            &mut buf,
+            ax,
+            ay,
+            superluna_core::ARROW_W_PX,
+            superluna_core::ARROW_H_PX,
+            [255, 241, 168],
+        );
     }
 
     let p = &s.player;
