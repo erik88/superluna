@@ -28,7 +28,7 @@ use superluna_core::{
     ARROW_H_PX, ARROW_W_PX, Buttons, CoinKind, EXIT_NORMAL, EXIT_SECRET, Entity, Feel, Game, Level,
     OverworldEvent, OverworldState, PathMode, Player, Powerup, SCREEN_H, SCREEN_W, SUB,
     SemiSolidCell, SemiSolidSlope, SlopeKind, Status, TILE_PX, Tile, WorldMap, WorldProgress,
-    validate_worlds,
+    WorldTheme, validate_worlds,
 };
 use superluna_script_rhai::RhaiBackend;
 
@@ -108,12 +108,22 @@ mod embedded {
     pub const TILES_MEADOW: &[u8] = include_bytes!("../../../content/tilesets/meadow.png");
     pub const TILES_SEMISOLIDS: &[u8] = include_bytes!("../../../content/tilesets/semisolids.png");
     pub const TILES_SLOPES: &[u8] = include_bytes!("../../../content/tilesets/slopes.png");
+    pub const TILES_MOONLIT: &[u8] = include_bytes!("../../../content/tilesets/moonlit.png");
+    pub const TILES_MOONLIT_SEMISOLIDS: &[u8] =
+        include_bytes!("../../../content/tilesets/moonlit_semisolids.png");
+    pub const TILES_MOONLIT_SLOPES: &[u8] =
+        include_bytes!("../../../content/tilesets/moonlit_slopes.png");
     pub const TILES_OVERWORLD: &[u8] = include_bytes!("../../../content/tilesets/overworld.png");
     pub const BG_SKY: &[u8] = include_bytes!("../../../content/tilesets/meadow_sky.png");
     pub const BG_HILLS_FAR: &[u8] =
         include_bytes!("../../../content/tilesets/meadow_hills_far.png");
     pub const BG_HILLS_NEAR: &[u8] =
         include_bytes!("../../../content/tilesets/meadow_hills_near.png");
+    pub const BG_MOONLIT_SKY: &[u8] = include_bytes!("../../../content/tilesets/moonlit_sky.png");
+    pub const BG_MOONLIT_HILLS_FAR: &[u8] =
+        include_bytes!("../../../content/tilesets/moonlit_hills_far.png");
+    pub const BG_MOONLIT_HILLS_NEAR: &[u8] =
+        include_bytes!("../../../content/tilesets/moonlit_hills_near.png");
     pub const SPRITE_FOX: &[u8] = include_bytes!("../../../content/sprites/fox.png");
     pub const SPRITE_FOX_MAP: &[u8] = include_bytes!("../../../content/sprites/fox_map.png");
     pub const SPRITE_WALKER: &[u8] = include_bytes!("../../../content/sprites/walker.png");
@@ -124,14 +134,19 @@ mod embedded {
     pub const SPRITE_COINS: &[u8] = include_bytes!("../../../content/sprites/coins.png");
 }
 
-pub(crate) struct Art {
+pub(crate) struct ThemeArt {
     tiles: Texture2D,
     semisolids: Texture2D,
     slopes: Texture2D,
-    pub(crate) overworld: Texture2D,
     sky: Texture2D,
     hills_far: Texture2D,
     hills_near: Texture2D,
+}
+
+pub(crate) struct Art {
+    meadow: ThemeArt,
+    twilight: ThemeArt,
+    pub(crate) overworld: Texture2D,
     fox: Texture2D,
     pub(crate) fox_map: Texture2D,
     walker: Texture2D,
@@ -167,16 +182,44 @@ fn load_texture_asset(_rel_path: &str, fallback: &[u8]) -> Texture2D {
 impl Art {
     fn load() -> Self {
         Self {
-            tiles: load_texture_asset("tilesets/meadow.png", embedded::TILES_MEADOW),
-            semisolids: load_texture_asset("tilesets/semisolids.png", embedded::TILES_SEMISOLIDS),
-            slopes: load_texture_asset("tilesets/slopes.png", embedded::TILES_SLOPES),
+            meadow: ThemeArt {
+                tiles: load_texture_asset("tilesets/meadow.png", embedded::TILES_MEADOW),
+                semisolids: load_texture_asset(
+                    "tilesets/semisolids.png",
+                    embedded::TILES_SEMISOLIDS,
+                ),
+                slopes: load_texture_asset("tilesets/slopes.png", embedded::TILES_SLOPES),
+                sky: load_texture_asset("tilesets/meadow_sky.png", embedded::BG_SKY),
+                hills_far: load_texture_asset(
+                    "tilesets/meadow_hills_far.png",
+                    embedded::BG_HILLS_FAR,
+                ),
+                hills_near: load_texture_asset(
+                    "tilesets/meadow_hills_near.png",
+                    embedded::BG_HILLS_NEAR,
+                ),
+            },
+            twilight: ThemeArt {
+                tiles: load_texture_asset("tilesets/moonlit.png", embedded::TILES_MOONLIT),
+                semisolids: load_texture_asset(
+                    "tilesets/moonlit_semisolids.png",
+                    embedded::TILES_MOONLIT_SEMISOLIDS,
+                ),
+                slopes: load_texture_asset(
+                    "tilesets/moonlit_slopes.png",
+                    embedded::TILES_MOONLIT_SLOPES,
+                ),
+                sky: load_texture_asset("tilesets/moonlit_sky.png", embedded::BG_MOONLIT_SKY),
+                hills_far: load_texture_asset(
+                    "tilesets/moonlit_hills_far.png",
+                    embedded::BG_MOONLIT_HILLS_FAR,
+                ),
+                hills_near: load_texture_asset(
+                    "tilesets/moonlit_hills_near.png",
+                    embedded::BG_MOONLIT_HILLS_NEAR,
+                ),
+            },
             overworld: load_texture_asset("tilesets/overworld.png", embedded::TILES_OVERWORLD),
-            sky: load_texture_asset("tilesets/meadow_sky.png", embedded::BG_SKY),
-            hills_far: load_texture_asset("tilesets/meadow_hills_far.png", embedded::BG_HILLS_FAR),
-            hills_near: load_texture_asset(
-                "tilesets/meadow_hills_near.png",
-                embedded::BG_HILLS_NEAR,
-            ),
             fox: load_texture_asset("sprites/fox.png", embedded::SPRITE_FOX),
             fox_map: load_texture_asset("sprites/fox_map.png", embedded::SPRITE_FOX_MAP),
             walker: load_texture_asset("sprites/walker.png", embedded::SPRITE_WALKER),
@@ -187,6 +230,13 @@ impl Art {
             coins: load_texture_asset("sprites/coins.png", embedded::SPRITE_COINS),
             moonwing: MoonwingArt::build(),
             starlight_bow: StarlightBowArt::build(),
+        }
+    }
+
+    fn theme(&self, theme: WorldTheme) -> &ThemeArt {
+        match theme {
+            WorldTheme::Meadow => &self.meadow,
+            WorldTheme::Twilight => &self.twilight,
         }
     }
 }
@@ -3789,10 +3839,10 @@ pub(crate) fn draw_hud_text(text: &str, x: f32, y: f32, size: f32) {
     draw_text(text, x, y, size, HUD_LIGHT);
 }
 
-fn draw_tile(art: &Art, tx: i32, ty: i32, x: f32, y: f32) {
+fn draw_tile(theme: &ThemeArt, tx: i32, ty: i32, x: f32, y: f32) {
     let t = TILE_PX as f32;
     draw_texture_ex(
-        &art.tiles,
+        &theme.tiles,
         x,
         y,
         WHITE,
@@ -3803,10 +3853,10 @@ fn draw_tile(art: &Art, tx: i32, ty: i32, x: f32, y: f32) {
     );
 }
 
-fn draw_semisolid_tile(art: &Art, tx: i32, ty: i32, x: f32, y: f32) {
+fn draw_semisolid_tile(theme: &ThemeArt, tx: i32, ty: i32, x: f32, y: f32) {
     let t = TILE_PX as f32;
     draw_texture_ex(
-        &art.semisolids,
+        &theme.semisolids,
         x,
         y,
         WHITE,
@@ -3828,10 +3878,10 @@ fn slope_tile_col(kind: SlopeKind) -> i32 {
     }
 }
 
-fn draw_slope_tile(art: &Art, kind: SlopeKind, style_row: i32, x: f32, y: f32) {
+fn draw_slope_tile(theme: &ThemeArt, kind: SlopeKind, style_row: i32, x: f32, y: f32) {
     let t = TILE_PX as f32;
     draw_texture_ex(
-        &art.slopes,
+        &theme.slopes,
         x,
         y,
         WHITE,
@@ -3847,7 +3897,7 @@ fn draw_slope_tile(art: &Art, kind: SlopeKind, style_row: i32, x: f32, y: f32) {
     );
 }
 
-fn draw_semisolids(game: &Game, art: &Art, cx: i32, cy: i32, c0: i32, r0: i32) {
+fn draw_semisolids(game: &Game, theme: &ThemeArt, cx: i32, cy: i32, c0: i32, r0: i32) {
     let c1 = c0 + SCREEN_W / TILE_PX + 1;
     let r1 = r0 + SCREEN_H / TILE_PX + 1;
     for ss in &game.level.semisolids {
@@ -3872,7 +3922,7 @@ fn draw_semisolids(game: &Game, art: &Art, cx: i32, cy: i32, c0: i32, r0: i32) {
                 match ss.cell_at(c, r) {
                     SemiSolidCell::Empty => {}
                     SemiSolidCell::Slope(kind) => {
-                        draw_slope_tile(art, kind, slope_row, x, y);
+                        draw_slope_tile(theme, kind, slope_row, x, y);
                     }
                     SemiSolidCell::FlatTop => {
                         let left_edge = c == ss.x && !left_sloped;
@@ -3883,7 +3933,7 @@ fn draw_semisolids(game: &Game, art: &Art, cx: i32, cy: i32, c0: i32, r0: i32) {
                             (false, true) => 3,
                             (false, false) => 1 + (c - ss.x).rem_euclid(2),
                         };
-                        draw_semisolid_tile(art, tx, row_base, x, y);
+                        draw_semisolid_tile(theme, tx, row_base, x, y);
                     }
                     SemiSolidCell::Body => {
                         let tx = if ss.w == 1 {
@@ -3895,10 +3945,10 @@ fn draw_semisolids(game: &Game, art: &Art, cx: i32, cy: i32, c0: i32, r0: i32) {
                         } else {
                             1 + (c - ss.x).rem_euclid(2)
                         };
-                        draw_semisolid_tile(art, tx, row_base + 1, x, y);
+                        draw_semisolid_tile(theme, tx, row_base + 1, x, y);
                         // Seamlessly continue the diagonal grass/deck lip from a slope tile above.
                         if let SemiSolidCell::Slope(kind) = ss.cell_at(c, r - 1) {
-                            draw_slope_tile(art, kind, slope_row + 1, x, y);
+                            draw_slope_tile(theme, kind, slope_row + 1, x, y);
                         }
                     }
                 }
@@ -4088,12 +4138,63 @@ fn plot_pixel_line(x0: i32, y0: i32, x1: i32, y1: i32, mut plot: impl FnMut(i32,
 }
 
 /// Draw subtle 16-bit pixel-art rails/tracks (without harsh dark contours) for any path with `track: true`.
+fn draw_twilight_twinkles(scroll_x: i32, frame: u64) {
+    // Subtle animated starlight twinkles aligned to the 256px twilight sky wrap.
+    const TWINKLES: [(i32, i32, u64, bool); 8] = [
+        (36, 18, 0, true),
+        (94, 34, 24, false),
+        (148, 16, 48, true),
+        (238, 22, 16, false),
+        (68, 62, 36, false),
+        (132, 54, 60, true),
+        (18, 56, 72, false),
+        (222, 12, 12, false),
+    ];
+    for &(sx, sy, phase, warm) in &TWINKLES {
+        let cycle = (frame + phase) % 96;
+        if cycle >= 28 {
+            continue;
+        }
+        let x = (sx - scroll_x).rem_euclid(SCREEN_W) as f32;
+        let y = sy as f32;
+        let bright = (8..20).contains(&cycle);
+        let core = if warm {
+            Color::new(1.0, 0.98, 0.84, if bright { 0.92 } else { 0.55 })
+        } else {
+            Color::new(0.92, 0.96, 1.0, if bright { 0.92 } else { 0.55 })
+        };
+        draw_rectangle(x, y, 1.0, 1.0, core);
+        if bright {
+            let arm = if warm {
+                Color::new(1.0, 0.92, 0.62, 0.45)
+            } else {
+                Color::new(0.70, 0.82, 1.0, 0.45)
+            };
+            draw_rectangle(x - 1.0, y, 1.0, 1.0, arm);
+            draw_rectangle(x + 1.0, y, 1.0, 1.0, arm);
+            draw_rectangle(x, y - 1.0, 1.0, 1.0, arm);
+            draw_rectangle(x, y + 1.0, 1.0, 1.0, arm);
+        }
+    }
+}
+
 fn draw_platform_tracks(game: &Game, cx: i32, cy: i32) {
-    let soft_shadow = Color::new(0.24, 0.30, 0.39, 0.34); // gentle tonal underside depth
-    let rail_mid = Color::new(0.44, 0.51, 0.60, 0.78); // muted slate rail
-    let rail_hi = Color::new(0.73, 0.80, 0.88, 0.82); // soft metallic glint
-    let peg_mid = Color::new(0.55, 0.48, 0.34, 0.85); // understated warm brass/iron peg
-    let peg_hi = Color::new(0.86, 0.77, 0.54, 0.88);
+    let (soft_shadow, rail_mid, rail_hi, peg_mid, peg_hi) = match game.level.theme {
+        WorldTheme::Meadow => (
+            Color::new(0.24, 0.30, 0.39, 0.34), // gentle tonal underside depth
+            Color::new(0.44, 0.51, 0.60, 0.78), // muted slate rail
+            Color::new(0.73, 0.80, 0.88, 0.82), // soft metallic glint
+            Color::new(0.55, 0.48, 0.34, 0.85), // understated warm brass/iron peg
+            Color::new(0.86, 0.77, 0.54, 0.88),
+        ),
+        WorldTheme::Twilight => (
+            Color::new(0.10, 0.12, 0.24, 0.45), // soft midnight drop shadow
+            Color::new(0.54, 0.60, 0.78, 0.82), // cool moon-silver rail
+            Color::new(0.84, 0.89, 0.98, 0.88), // bright starlit glint
+            Color::new(0.68, 0.60, 0.40, 0.88), // muted moon-gold peg
+            Color::new(0.97, 0.89, 0.62, 0.92),
+        ),
+    };
 
     for spawn in &game.level.spawns {
         let Some(baked) = &spawn.path else {
@@ -4819,14 +4920,18 @@ fn draw_world(
 ) {
     let s = &game.state;
     let (cx, cy) = (s.cam_x.div_euclid(SUB), s.cam_y.div_euclid(SUB));
+    let theme = art.theme(game.level.theme);
 
-    // Layered morning sky and parallax storybook hills.
-    draw_parallax_layer(&art.sky, cx / 20, 0.0);
-    draw_parallax_layer(&art.hills_far, (cx * 3) / 20, 88.0);
-    draw_parallax_layer(&art.hills_near, (cx * 7) / 20, 116.0);
+    // Layered sky and parallax storybook hills matched to the level's world theme.
+    draw_parallax_layer(&theme.sky, cx / 20, 0.0);
+    if game.level.theme == WorldTheme::Twilight {
+        draw_twilight_twinkles(cx / 20, s.frame);
+    }
+    draw_parallax_layer(&theme.hills_far, (cx * 3) / 20, 88.0);
+    draw_parallax_layer(&theme.hills_near, (cx * 7) / 20, 116.0);
 
     let (c0, r0) = (cx.div_euclid(TILE_PX), cy.div_euclid(TILE_PX));
-    draw_semisolids(game, art, cx, cy, c0, r0);
+    draw_semisolids(game, theme, cx, cy, c0, r0);
     let moon_sway = ((s.frame / 28) % 2) as i32;
     let sparkle_on = s.status == Status::Won || (s.frame / 18).is_multiple_of(3);
 
@@ -4853,16 +4958,16 @@ fn draw_world(
                             (false, true) => 3,
                             (false, false) => 1 + c.rem_euclid(2),
                         };
-                        draw_tile(art, tx, 0, x, y);
+                        draw_tile(theme, tx, 0, x, y);
                         // Sprinkle grass tufts & wildflowers on open turf.
                         if game.level.tile(c, r - 1) == Tile::Empty
                             && (c * 5 + r * 3).rem_euclid(3) == 0
                         {
                             let deco = 5 + (c * 7 + r).rem_euclid(3);
-                            draw_tile(art, deco, 0, x, y - TILE_PX as f32);
+                            draw_tile(theme, deco, 0, x, y - TILE_PX as f32);
                         }
                     } else if r >= game.level.height - 1 {
-                        draw_tile(art, 4 + c.rem_euclid(2), 1, x, y);
+                        draw_tile(theme, 4 + c.rem_euclid(2), 1, x, y);
                     } else {
                         let parity = (c + r).rem_euclid(2) == 0;
                         let tx = if left_open {
@@ -4874,11 +4979,11 @@ fn draw_world(
                         } else {
                             2
                         };
-                        draw_tile(art, tx, 1, x, y);
+                        draw_tile(theme, tx, 1, x, y);
                     }
                     // Seamlessly continue the diagonal turf lip from a solid slope tile above.
                     if let Tile::Slope(kind) = above {
-                        draw_slope_tile(art, kind, 1, x, y);
+                        draw_slope_tile(theme, kind, 1, x, y);
                     }
                 }
                 Tile::Platform => {
@@ -4890,37 +4995,37 @@ fn draw_world(
                         (false, true) => 3,
                         (false, false) => 1 + c.rem_euclid(2),
                     };
-                    draw_tile(art, tx, 2, x, y);
+                    draw_tile(theme, tx, 2, x, y);
                     if (c + r).rem_euclid(2) == 0 {
                         let ivy = 5 + (c * 3 + r).rem_euclid(3);
-                        draw_tile(art, ivy, 2, x, y + 10.0);
+                        draw_tile(theme, ivy, 2, x, y + 10.0);
                     }
                 }
                 Tile::Slope(kind) => {
-                    draw_slope_tile(art, kind, 0, x, y);
+                    draw_slope_tile(theme, kind, 0, x, y);
                 }
                 Tile::Goal => {
                     let top_of_goal = game.level.tile(c, r - 1) != Tile::Goal;
                     let bottom_of_goal = game.level.tile(c, r + 1) != Tile::Goal;
                     if top_of_goal {
                         let bell_sway = level_clear_fx.bell_sway_x();
-                        draw_tile(art, 3, 3, x, y);
-                        draw_tile(art, 2, 3, x - TILE_PX as f32 + bell_sway, y);
+                        draw_tile(theme, 3, 3, x, y);
+                        draw_tile(theme, 2, 3, x - TILE_PX as f32 + bell_sway, y);
                         let moon_tx = if moon_sway == 0 { 4 } else { 6 };
                         draw_tile(
-                            art,
+                            theme,
                             moon_tx,
                             3,
                             x - TILE_PX as f32 + bell_sway,
                             y + TILE_PX as f32,
                         );
                         if sparkle_on {
-                            draw_tile(art, 5, 3, x - TILE_PX as f32 - 8.0, y + 8.0);
+                            draw_tile(theme, 5, 3, x - TILE_PX as f32 - 8.0, y + 8.0);
                         }
                     } else if bottom_of_goal {
-                        draw_tile(art, 0, 3, x, y);
+                        draw_tile(theme, 0, 3, x, y);
                     } else {
-                        draw_tile(art, 1, 3, x, y);
+                        draw_tile(theme, 1, 3, x, y);
                     }
                 }
                 Tile::SecretGoal => {

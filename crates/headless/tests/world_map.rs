@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use superluna_core::{
     Buttons, EXIT_NORMAL, EXIT_SECRET, Game, Level, MapDir, OverworldEvent, OverworldState, Status,
-    WorldProgress,
+    WorldProgress, WorldTheme,
 };
 use superluna_headless::Content;
 use superluna_script_rhai::RhaiBackend;
@@ -28,6 +28,17 @@ fn worlds_load_validate_and_support_full_progression_and_warp() {
     assert!(m1.has_normal_exit());
     assert!(m1.has_secret_exit());
     assert_eq!(m1.moon_coin_count(), 3);
+    assert_eq!(m1.theme, WorldTheme::Meadow);
+
+    // Moonlit Ridge levels use the matching Twilight theme.
+    assert_eq!(
+        content.level("moonlit-1").unwrap().theme,
+        WorldTheme::Twilight
+    );
+    assert_eq!(
+        content.level("moonlit-2").unwrap().theme,
+        WorldTheme::Twilight
+    );
 
     let mut progress = WorldProgress::new(&meadow.id, &meadow.start_node);
     progress.seed_initial_reveals(&content.worlds);

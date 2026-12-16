@@ -1,4 +1,4 @@
-use crate::TILE;
+use crate::{TILE, WorldTheme};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -583,6 +583,8 @@ pub struct LevelFile {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub theme: WorldTheme,
+    #[serde(default)]
     pub music: Option<String>,
     #[serde(default)]
     pub legend: BTreeMap<char, String>,
@@ -616,6 +618,8 @@ const SS_SLOPE: u8 = 2;
 pub struct Level {
     pub id: String,
     pub name: String,
+    /// Visual theme (controls tileset and parallax background in the frontend).
+    pub theme: WorldTheme,
     /// Optional music track filename under `content/music/`.
     pub music: Option<String>,
     /// Size in tiles.
@@ -911,6 +915,7 @@ impl Level {
         Ok(Level {
             id: file.id,
             name: file.name,
+            theme: file.theme,
             music: file.music,
             width,
             height,
@@ -1411,5 +1416,19 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn parses_level_theme_with_meadow_default() {
+        let default_lvl =
+            Level::parse("(id: \"m\", name: \"M\", rows: [\"PG\", \"##\"])", DEFS).unwrap();
+        assert_eq!(default_lvl.theme, WorldTheme::Meadow);
+
+        let twilight_lvl = Level::parse(
+            "(id: \"t\", name: \"T\", theme: Twilight, rows: [\"PG\", \"##\"])",
+            DEFS,
+        )
+        .unwrap();
+        assert_eq!(twilight_lvl.theme, WorldTheme::Twilight);
     }
 }

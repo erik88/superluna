@@ -2,6 +2,7 @@
 (
     id: "moonlit-1",
     name: "Moonlit Ridge",
+    theme: Twilight,
     music: Some("03-athletic-groove.mp3"),
     legend: { 'w': "walker", 'h': "hopper", 'r': "roller", 's': "stone" },
     slopes: [

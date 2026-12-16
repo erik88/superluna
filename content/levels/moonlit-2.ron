@@ -3,6 +3,7 @@
 (
     id: "moonlit-2",
     name: "Starlight Soar",
+    theme: Twilight,
     music: Some("03-athletic-groove.mp3"),
     legend: { 'w': "walker", 'h': "hopper", 'r': "roller" },
     semisolids: [
