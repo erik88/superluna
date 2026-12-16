@@ -3015,6 +3015,9 @@ struct LevelClearFx {
 }
 
 impl LevelClearFx {
+    /// Total 60 Hz ticks for the celebratory outro before fading straight back to the overworld map.
+    const OUTRO_DURATION_TICKS: u16 = 150;
+
     fn new(game: &Game) -> Self {
         Self {
             prev_status: game.state.status,
@@ -3047,6 +3050,10 @@ impl LevelClearFx {
 
     fn hides_player(&self) -> bool {
         self.active
+    }
+
+    fn is_done(&self) -> bool {
+        self.active && self.ticks >= Self::OUTRO_DURATION_TICKS
     }
 
     fn banner_alpha(&self) -> f32 {
@@ -5605,7 +5612,7 @@ async fn main() {
                             }
                         }
                     }
-                } else if !fade.is_active() {
+                } else if !fade.is_active() && game.state.status != Status::Won {
                     // Instant retry on R / Select (or Start while dead).
                     let restart_pressed = is_key_pressed(KeyCode::R)
                         || pad.select_pressed
@@ -5624,11 +5631,7 @@ async fn main() {
                         level_clear_fx.reset(&game);
                         recording.clear();
                         let _ = music.set_track(game.level.music.as_deref(), false).await;
-                    } else if (game.state.status == Status::Dead && is_key_pressed(KeyCode::Escape))
-                        || (game.state.status == Status::Won
-                            && level_clear_fx.ticks >= 55
-                            && (confirm_edge || is_key_pressed(KeyCode::Escape)))
-                    {
+                    } else if game.state.status == Status::Dead && is_key_pressed(KeyCode::Escape) {
                         fade.start(PendingTransition::ReturnToMap);
                     }
                 }
@@ -5859,6 +5862,9 @@ async fn main() {
                                 level_clear_recorded = true;
                             }
                         }
+                        if level_clear_fx.is_done() {
+                            fade.start(PendingTransition::ReturnToMap);
+                        }
                     }
                 }
             }
@@ -5908,38 +5914,31 @@ async fn main() {
                             } else {
                                 Color::new(1.0, 0.90, 0.48, 0.85 * alpha)
                             };
+                            let box_x = 14.0;
+                            let box_y = 74.0;
+                            let box_w = SCREEN_W as f32 - 28.0;
+                            let box_h = 34.0;
                             draw_rectangle(
-                                14.0,
-                                68.0,
-                                SCREEN_W as f32 - 28.0,
-                                52.0,
+                                box_x,
+                                box_y,
+                                box_w,
+                                box_h,
                                 Color::new(0.11, 0.15, 0.22, 0.78 * alpha),
                             );
-                            draw_rectangle_lines(
-                                14.0,
-                                68.0,
-                                SCREEN_W as f32 - 28.0,
-                                52.0,
-                                1.0,
-                                border,
-                            );
+                            draw_rectangle_lines(box_x, box_y, box_w, box_h, 1.0, border);
                             let title = if is_secret {
                                 format!("SECRET EXIT!  {secs:.1}s")
                             } else {
                                 format!("STAGE CLEAR!  {secs:.1}s")
                             };
-                            let prompt = if has_pad {
-                                "A / Start: Map   Select: Replay"
-                            } else {
-                                "Z / Enter: Map   R: Replay"
-                            };
+                            let dims = measure_text(&title, None, 18, 1.0);
+                            let tx = (box_x + (box_w - dims.width) * 0.5).floor();
+                            let ty = (box_y + (box_h - dims.height) * 0.5 + dims.offset_y).floor();
                             let light = Color::new(HUD_LIGHT.r, HUD_LIGHT.g, HUD_LIGHT.b, alpha);
                             let shadow =
                                 Color::new(HUD_SHADOW.r, HUD_SHADOW.g, HUD_SHADOW.b, alpha);
-                            draw_text(&title, 25.0, 91.0, 18.0, shadow);
-                            draw_text(&title, 24.0, 90.0, 18.0, light);
-                            draw_text(prompt, 25.0, 109.0, 13.0, shadow);
-                            draw_text(prompt, 24.0, 108.0, 13.0, light);
+                            draw_text(&title, tx + 1.0, ty + 1.0, 18.0, shadow);
+                            draw_text(&title, tx, ty, 18.0, light);
                         }
                     }
                     Status::Dead => {
@@ -6441,6 +6440,17 @@ mod tests {
         assert!(
             clear_fx.banner_alpha() > 0.9,
             "stage clear banner should fade in smoothly after the celebration beat"
+        );
+        assert!(
+            !clear_fx.is_done(),
+            "outro should still be playing while the banner and fanfare finish"
+        );
+        for _ in 0..(LevelClearFx::OUTRO_DURATION_TICKS - 75) {
+            assert!(!clear_fx.step(&game));
+        }
+        assert!(
+            clear_fx.is_done(),
+            "outro should finish automatically and trigger return to the overworld map"
         );
     }
 
