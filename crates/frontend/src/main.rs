@@ -5,6 +5,7 @@
 //! Desktop gamepads: D-pad / Left Stick move, South/East jump / confirm, West/North/Triggers run,
 //! Select restarts anytime, Start pauses or confirms.
 
+mod moonwing_art;
 mod overworld;
 mod overworld_art;
 
@@ -12,6 +13,7 @@ use macroquad::audio::{
     PlaySoundParams, Sound, load_sound_from_bytes, play_sound, set_sound_volume, stop_sound,
 };
 use macroquad::prelude::*;
+use moonwing_art::MoonwingArt;
 use overworld::{
     MAP_SFX_VOLUME, OverworldFx, PauseChoice, PauseMenu, SECRET_SHRINE_SFX_VOLUME,
     build_world_caches, draw_overworld, draw_pause_menu, read_map_dir,
@@ -130,6 +132,7 @@ pub(crate) struct Art {
     stone: Texture2D,
     bird: Texture2D,
     pub(crate) coins: Texture2D,
+    moonwing: MoonwingArt,
 }
 
 fn texture_from_png(bytes: &[u8]) -> Texture2D {
@@ -173,6 +176,7 @@ impl Art {
             stone: load_texture_asset("sprites/stone.png", embedded::SPRITE_STONE),
             bird: load_texture_asset("sprites/bird.png", embedded::SPRITE_BIRD),
             coins: load_texture_asset("sprites/coins.png", embedded::SPRITE_COINS),
+            moonwing: MoonwingArt::build(),
         }
     }
 }
@@ -669,15 +673,11 @@ impl MoonwingFx {
                     indigo: false,
                 });
             } else if p.slow_falling && game.state.frame.is_multiple_of(7) {
-                let side = if (game.state.frame / 7).is_multiple_of(2) {
-                    -1.0
-                } else {
-                    1.0
-                };
+                let jitter = ((game.state.frame / 7) % 3) as f32 - 1.0;
                 self.particles.push(MoonwingParticle {
-                    x: cx + side * 6.0,
-                    y: cy - 10.0,
-                    vx: side * 0.15,
+                    x: cx - dir * 16.0,
+                    y: cy - 3.0 + jitter * 3.0,
+                    vx: -dir * 0.25,
                     vy: -0.45,
                     w: 2.0,
                     h: 2.0,
@@ -3921,300 +3921,106 @@ fn draw_bouncer(x: f32, y: f32, revealed: i64, anim: i64, frame: u64) {
     draw_rectangle(mx - 1.0, my - 1.0, 2.0, 2.0, cream);
 }
 
-/// Draw the shimmering Moonwing Cloak pickup item (starlit indigo & gold glider cloak, soft tonal outline).
-fn draw_moonwing_pickup(x: f32, y: f32, frame: u64) {
+/// Draw the shimmering Moonwing Cloak pickup item (16x16 soft-contour pixel art).
+fn draw_moonwing_pickup(art: &Art, x: f32, y: f32, frame: u64) {
     let bob = ((frame as f32) * 0.09).sin() * 2.0;
-    let bx = x.floor();
-    let by = (y + bob).floor();
+    let bx = x.floor() - 1.0;
+    let by = (y + bob).floor() - 1.0;
 
-    // Soft starlight aura behind the cloak.
-    let pulse = 0.22 + 0.10 * ((frame as f32) * 0.12).sin();
-    draw_rectangle(
-        bx - 1.0,
-        by - 1.0,
-        16.0,
-        16.0,
-        Color::new(0.60, 0.56, 0.96, pulse * 0.55),
-    );
+    // Subtle starlight aura behind the cloak.
+    let pulse = 0.20 + 0.08 * ((frame as f32) * 0.12).sin();
     draw_rectangle(
         bx + 1.0,
-        by + 1.0,
-        12.0,
-        12.0,
-        Color::new(0.98, 0.90, 0.54, pulse * 0.45),
+        by + 2.0,
+        14.0,
+        11.0,
+        Color::new(0.60, 0.56, 0.96, pulse * 0.45),
     );
-
-    let rim = Color::new(0.18, 0.16, 0.38, 1.0); // soft twilight navy (no pure black)
-    let deep = Color::new(0.24, 0.20, 0.52, 1.0);
-    let mid = Color::new(0.35, 0.30, 0.69, 1.0);
-    let hi = Color::new(0.54, 0.49, 0.88, 1.0);
-    let gold = Color::new(0.96, 0.84, 0.42, 1.0);
-    let glint = Color::new(1.0, 0.98, 0.82, 1.0);
-
-    // Winged cloak silhouette (14x14).
-    draw_rectangle(bx + 3.0, by + 1.0, 8.0, 11.0, rim);
-    draw_rectangle(bx + 1.0, by + 3.0, 12.0, 8.0, rim);
-    draw_rectangle(bx, by + 5.0, 14.0, 5.0, rim);
-
-    // Deep & mid starlit indigo cloth body.
-    draw_rectangle(bx + 3.0, by + 2.0, 8.0, 9.0, deep);
-    draw_rectangle(bx + 2.0, by + 4.0, 10.0, 6.0, mid);
-    draw_rectangle(bx + 1.0, by + 5.0, 12.0, 4.0, mid);
-
-    // Crescent upper wing highlight.
-    draw_rectangle(bx + 3.0, by + 3.0, 8.0, 2.0, hi);
-    draw_rectangle(bx + 2.0, by + 5.0, 3.0, 2.0, hi);
-    draw_rectangle(bx + 9.0, by + 5.0, 3.0, 2.0, hi);
-
-    // Gold scalloped wing hem & central crescent brooch.
-    draw_rectangle(bx + 1.0, by + 9.0, 3.0, 1.0, gold);
-    draw_rectangle(bx + 5.0, by + 10.0, 4.0, 1.0, gold);
-    draw_rectangle(bx + 10.0, by + 9.0, 3.0, 1.0, gold);
-    draw_rectangle(bx + 6.0, by + 3.0, 2.0, 3.0, gold);
-    draw_rectangle(bx + 5.0, by + 4.0, 4.0, 1.0, gold);
-    draw_rectangle(bx + 6.0, by + 3.0, 1.0, 1.0, glint);
-
-    // Twinkling starlight pixel on the wing.
-    if (frame / 10).is_multiple_of(2) {
-        draw_rectangle(bx + 2.0, by + 2.0, 1.0, 1.0, glint);
-        draw_rectangle(bx + 11.0, by + 11.0, 1.0, 1.0, glint);
-    } else {
-        draw_rectangle(bx + 11.0, by + 2.0, 1.0, 1.0, glint);
-        draw_rectangle(bx + 2.0, by + 11.0, 1.0, 1.0, glint);
-    }
+    let idx = ((frame / 12) as usize) % art.moonwing.pickup.len();
+    draw_texture(&art.moonwing.pickup[idx], bx, by, WHITE);
 }
 
-/// Draw the Moonwing Cloak worn on the upright fox (shoulder drape while running/idle,
-/// billowing starlit parachute canopy while slow-falling).
-fn draw_worn_moonwing_cloak(x: f32, feet_y: f32, p: &Player, frame: u64, tint: Color) {
+/// Draw the Moonwing Cloak flowing behind upright Luna:
+/// - During neutral slow-fall (`p.slow_falling`), the cape billows wide & high behind her outside
+///   the hitbox catching the updraft.
+/// - While standing, walking, running, or jumping, it drapes and streams softly behind her shoulders.
+fn draw_worn_moonwing_cloak(art: &Art, x: f32, feet_y: f32, p: &Player, frame: u64, tint: Color) {
     let facing_left = p.facing < 0;
-    let dir = if facing_left { -1.0 } else { 1.0 };
-    let rim = Color::new(0.18 * tint.r, 0.16 * tint.g, 0.38 * tint.b, tint.a);
-    let deep = Color::new(0.25 * tint.r, 0.21 * tint.g, 0.54 * tint.b, tint.a);
-    let mid = Color::new(0.36 * tint.r, 0.31 * tint.g, 0.72 * tint.b, tint.a);
-    let hi = Color::new(0.55 * tint.r, 0.50 * tint.g, 0.89 * tint.b, tint.a);
-    let gold = Color::new(0.96 * tint.r, 0.84 * tint.g, 0.42 * tint.b, tint.a);
-
     if p.slow_falling {
-        // Billowing moon-parachute canopy arching gracefully above and behind the upright fox.
-        let cx = x + 6.0;
-        let top_y = feet_y - 31.0
-            + if (frame / 6).is_multiple_of(2) {
-                0.0
-            } else {
-                1.0
-            };
-        draw_rectangle(cx - 10.0, top_y + 2.0, 20.0, 7.0, rim);
-        draw_rectangle(cx - 8.0, top_y, 16.0, 9.0, rim);
-        draw_rectangle(cx - 9.0, top_y + 3.0, 18.0, 5.0, deep);
-        draw_rectangle(cx - 7.0, top_y + 1.0, 14.0, 6.0, mid);
-        draw_rectangle(cx - 5.0, top_y + 1.0, 10.0, 2.0, hi);
-        // Gold crescent rim along canopy bottom
-        draw_rectangle(cx - 9.0, top_y + 7.0, 18.0, 1.0, gold);
-        // Draped side cords/ribbons connecting canopy to the fox's shoulders
-        draw_rectangle(cx - 7.0, top_y + 8.0, 2.0, 7.0, deep);
-        draw_rectangle(cx + 5.0, top_y + 8.0, 2.0, 7.0, deep);
-        draw_rectangle(cx - 6.0, top_y + 11.0, 1.0, 5.0, mid);
-        draw_rectangle(cx + 5.0, top_y + 11.0, 1.0, 5.0, mid);
+        let idx = ((frame / 5) as usize) % art.moonwing.slow_fall_cape.len();
+        let tex = &art.moonwing.slow_fall_cape[idx];
+        // Right-facing offset dx = -18.0 (width 22) attaches snugly behind Luna's shoulders;
+        // mirrored across player center (x + 6) gives x + 8.0 when facing left.
+        let draw_x = if facing_left { x + 8.0 } else { x - 18.0 };
+        let draw_y = feet_y - 23.0;
+        draw_texture_ex(
+            tex,
+            draw_x,
+            draw_y,
+            tint,
+            DrawTextureParams {
+                flip_x: facing_left,
+                ..Default::default()
+            },
+        );
         return;
     }
 
-    // Subtle flowing shoulder cloak trailing behind the upright/crouching fox.
-    let shoulder_y = if p.crouching || p.sliding {
-        feet_y - 10.0
+    let idx = if p.vx.abs() > 80 || !p.on_ground {
+        1 + (((frame / 5) as usize) % 2)
     } else {
+        0
+    };
+    let tex = &art.moonwing.drape_cape[idx];
+    let draw_x = if facing_left { x + 6.0 } else { x - 12.0 };
+    let draw_y = if p.crouching || p.sliding {
         feet_y - 14.0
-    };
-    let flutter = if p.vx.abs() > 80 || !p.on_ground {
-        ((frame / 4) % 2) as f32
     } else {
-        0.0
+        feet_y - 20.0
     };
-    let stream = (p.vx.abs() as f32 / 140.0).min(5.0);
-    let back_x = if facing_left {
-        x + 8.0
-    } else {
-        x - 2.0 - stream
-    };
-    let cloak_w = 6.0 + stream;
-    let cloak_h = if p.crouching || p.sliding { 7.0 } else { 10.0 };
-
-    draw_rectangle(
-        back_x - 1.0,
-        shoulder_y - 1.0 + flutter,
-        cloak_w + 2.0,
-        cloak_h + 1.0,
-        rim,
+    draw_texture_ex(
+        tex,
+        draw_x,
+        draw_y,
+        tint,
+        DrawTextureParams {
+            flip_x: facing_left,
+            ..Default::default()
+        },
     );
-    draw_rectangle(back_x, shoulder_y + flutter, cloak_w, cloak_h - 1.0, deep);
-    draw_rectangle(
-        back_x + 1.0,
-        shoulder_y + flutter,
-        (cloak_w - 2.0).max(2.0),
-        (cloak_h - 3.0).max(2.0),
-        mid,
-    );
-    draw_rectangle(
-        back_x + 1.0,
-        shoulder_y + flutter,
-        (cloak_w - 3.0).max(1.0),
-        2.0,
-        hi,
-    );
-    // Gold hem edge & collar clasp
-    draw_rectangle(
-        back_x,
-        shoulder_y + cloak_h - 2.0 + flutter,
-        cloak_w,
-        1.0,
-        gold,
-    );
-    let clasp_x = x + 5.0 - dir * 1.0;
-    draw_rectangle(clasp_x, shoulder_y, 2.0, 2.0, gold);
 }
 
-/// Draw the storybook fox in horizontal Moonwing glide or nose-up air-brake pose,
-/// matching `fox.png`'s moonlight-blue fur, cream muzzle/tail, chestnut boots, and soft navy outline.
-fn draw_gliding_fox(x: f32, feet_y: f32, p: &Player, frame: u64, tint: Color) {
+/// Draw Luna in horizontal Moonwing glide or nose-up air-brake pose using hand-authored
+/// soft-contour 16-bit pixel art matching `fox.png`.
+fn draw_gliding_fox(art: &Art, x: f32, feet_y: f32, p: &Player, frame: u64, tint: Color) {
     let facing_left = p.facing < 0;
-    let cx = (x + 6.0).floor();
-    let cy = (feet_y - 7.0).floor();
-
-    let outline = Color::new(0.15 * tint.r, 0.22 * tint.g, 0.38 * tint.b, tint.a); // #263761
-    let fur_hi = Color::new(0.79 * tint.r, 0.89 * tint.g, 1.00 * tint.b, tint.a); // #c9e4ff
-    let fur = Color::new(0.64 * tint.r, 0.80 * tint.g, 0.96 * tint.b, tint.a); // #a3cbf5
-    let fur_sh = Color::new(0.44 * tint.r, 0.62 * tint.g, 0.85 * tint.b, tint.a); // #6f9ed8
-    let cream = Color::new(1.00 * tint.r, 0.99 * tint.g, 0.96 * tint.b, tint.a); // #fffcf5
-    let ear_in = Color::new(0.97 * tint.r, 0.79 * tint.g, 0.71 * tint.b, tint.a); // #f7c9b6
-    let boot = Color::new(0.61 * tint.r, 0.31 * tint.g, 0.11 * tint.b, tint.a); // #9b4f1d
-    let boot_hi = Color::new(0.79 * tint.r, 0.47 * tint.g, 0.20 * tint.b, tint.a); // #c97834
-
-    let c_rim = Color::new(0.18 * tint.r, 0.16 * tint.g, 0.38 * tint.b, tint.a);
-    let c_deep = Color::new(0.24 * tint.r, 0.20 * tint.g, 0.52 * tint.b, tint.a);
-    let c_mid = Color::new(0.36 * tint.r, 0.31 * tint.g, 0.72 * tint.b, tint.a);
-    let c_hi = Color::new(0.55 * tint.r, 0.50 * tint.g, 0.89 * tint.b, tint.a);
-    let gold = Color::new(0.96 * tint.r, 0.84 * tint.g, 0.42 * tint.b, tint.a);
-    let glint = Color::new(1.00 * tint.r, 0.96 * tint.g, 0.72 * tint.b, tint.a);
-
-    // Helper: draw a pixel rectangle in fox-local coordinates (positive lx = forward, positive ly = down).
-    let px = |lx: f32, ly: f32, w: f32, h: f32, col: Color| {
-        let sx = if facing_left { cx - lx - w } else { cx + lx };
-        draw_rectangle(sx, cy + ly, w, h, col);
-    };
-
-    let ripple = ((frame / 4) % 2) as f32;
-
+    let draw_x = x - 10.0;
     if p.glide_braking {
-        // === AIR-BRAKE POSE: nose-up, heels-forward, cloak flared wide catching the wind ===
-        // Wide billowing wind-brake cloak flaring upward & forward behind the braced fox.
-        px(-12.0, -10.0 + ripple, 13.0, 12.0, c_rim);
-        px(-10.0, -12.0 + ripple, 9.0, 14.0, c_rim);
-        px(-11.0, -9.0 + ripple, 11.0, 10.0, c_deep);
-        px(-9.0, -11.0 + ripple, 8.0, 10.0, c_mid);
-        px(-8.0, -10.0 + ripple, 5.0, 3.0, c_hi);
-        // Bright luminous gold inner lining exposed as the cloak scoops air!
-        px(-2.0, -9.0 + ripple, 3.0, 10.0, gold);
-        px(-1.0, -8.0 + ripple, 2.0, 7.0, glint);
-        px(-11.0, 0.0 + ripple, 11.0, 1.0, gold);
-
-        // Fluffy tail tucked downward-back
-        px(-10.0, 3.0, 6.0, 4.0, outline);
-        px(-9.0, 4.0, 4.0, 2.0, fur);
-        px(-10.0, 4.0, 2.0, 2.0, cream);
-
-        // Tilted-back torso (leaning into the air-brake)
-        px(-4.0, -2.0, 9.0, 8.0, outline);
-        px(-3.0, -1.0, 7.0, 6.0, fur);
-        px(-2.0, 1.0, 5.0, 3.0, cream);
-        // Satchel strap diagonal
-        px(-1.0, -1.0, 2.0, 4.0, boot);
-
-        // Heels-forward braced boots!
-        px(4.0, 2.0, 5.0, 4.0, outline);
-        px(5.0, 3.0, 3.0, 2.0, boot);
-        px(6.0, 3.0, 2.0, 1.0, boot_hi);
-        px(3.0, 4.0, 4.0, 3.0, outline);
-        px(4.0, 5.0, 2.0, 1.0, boot);
-
-        // Head tilted nose-up, ears swept back
-        px(-2.0, -9.0, 9.0, 8.0, outline);
-        px(-1.0, -8.0, 7.0, 6.0, fur);
-        px(0.0, -8.0, 4.0, 2.0, fur_hi);
-        // Swept-back ears
-        px(-4.0, -11.0, 4.0, 4.0, outline);
-        px(-3.0, -10.0, 2.0, 2.0, fur);
-        px(-2.0, -9.0, 1.0, 1.0, ear_in);
-        // Upturned snout & bracing eyes
-        px(4.0, -6.0, 4.0, 3.0, cream);
-        px(7.0, -6.0, 1.0, 1.0, outline); // nose
-        px(3.0, -7.0, 1.0, 2.0, outline); // eye
-        px(5.0, -7.0, 1.0, 2.0, outline); // eye
-
-        // Braced front paw holding cloak edge
-        px(2.0, -2.0, 4.0, 3.0, outline);
-        px(3.0, -1.0, 2.0, 1.0, cream);
-
-        // Crisp translucent wind-brake shock arcs right in front of the fox
-        let arc_col = Color::new(1.0, 0.96, 0.78, 0.75);
-        let arc_shift = ((frame / 3) % 2) as f32;
-        px(10.0 + arc_shift, -5.0, 1.0, 8.0, arc_col);
-        px(9.0 + arc_shift, -7.0, 1.0, 2.0, arc_col);
-        px(9.0 + arc_shift, 3.0, 1.0, 2.0, arc_col);
-        return;
+        let idx = ((frame / 4) as usize) % art.moonwing.brake.len();
+        draw_texture_ex(
+            &art.moonwing.brake[idx],
+            draw_x,
+            feet_y - 22.0,
+            tint,
+            DrawTextureParams {
+                flip_x: facing_left,
+                ..Default::default()
+            },
+        );
+    } else {
+        let idx = ((frame / 5) as usize) % art.moonwing.glide.len();
+        let speed_lift = if p.vx.abs() >= 680 { -1.0 } else { 0.0 };
+        draw_texture_ex(
+            &art.moonwing.glide[idx],
+            draw_x,
+            feet_y - 18.0 + speed_lift,
+            tint,
+            DrawTextureParams {
+                flip_x: facing_left,
+                ..Default::default()
+            },
+        );
     }
-
-    // === SLEEK HORIZONTAL GLIDE POSE ===
-    // Slight pitch offset: nose lifts 1 px flatter when cruising fast.
-    let nose_dy = if p.vx.abs() >= 680 { -1.0 } else { 0.0 };
-
-    // Streaming fluffy blue-and-cream tail straight behind
-    px(-14.0, -1.0 + ripple, 7.0, 5.0, outline);
-    px(-13.0, 0.0 + ripple, 5.0, 3.0, fur);
-    px(-13.0, 0.0 + ripple, 3.0, 2.0, cream);
-
-    // Kicked-back chestnut boots trailing underneath
-    px(-8.0, 2.0, 5.0, 4.0, outline);
-    px(-7.0, 3.0, 3.0, 2.0, boot);
-    px(-6.0, 3.0, 2.0, 1.0, boot_hi);
-
-    // Horizontal fox body
-    px(-6.0, -3.0, 13.0, 7.0, outline);
-    px(-5.0, -2.0, 11.0, 5.0, fur);
-    px(-4.0, 1.0, 9.0, 2.0, fur_sh);
-    px(-2.0, 1.0, 6.0, 2.0, cream);
-    px(-1.0, -1.0, 2.0, 4.0, boot); // satchel strap
-
-    // Outstretched forward paw slicing the wind
-    px(6.0, 0.0 + nose_dy, 6.0, 3.0, outline);
-    px(7.0, 1.0 + nose_dy, 4.0, 1.0, fur);
-    px(10.0, 1.0 + nose_dy, 2.0, 1.0, cream);
-
-    // Swept horizontal Moonwing Cloak arching like a crescent glider wing over the fox's back!
-    px(-12.0, -7.0 + ripple, 18.0, 5.0, c_rim);
-    px(-9.0, -8.0, 13.0, 5.0, c_rim);
-    px(-11.0, -6.0 + ripple, 16.0, 3.0, c_deep);
-    px(-8.0, -7.0, 12.0, 3.0, c_mid);
-    px(-5.0, -7.0, 8.0, 1.0, c_hi);
-    // Shimmering gold wing-trim along trailing & leading edge
-    px(-11.0, -3.0 + ripple, 14.0, 1.0, gold);
-    px(3.0, -5.0, 2.0, 2.0, gold);
-    if p.vx.abs() >= 760 && (frame / 3).is_multiple_of(2) {
-        px(-7.0, -7.0, 4.0, 1.0, glint);
-    }
-
-    // Horizontal forward-looking head & ears laid sleekly back
-    px(4.0, -6.0 + nose_dy, 9.0, 7.0, outline);
-    px(5.0, -5.0 + nose_dy, 7.0, 5.0, fur);
-    px(6.0, -5.0 + nose_dy, 4.0, 2.0, fur_hi);
-    // Streamlined ears tucked back along crown
-    px(2.0, -8.0 + nose_dy, 5.0, 3.0, outline);
-    px(3.0, -7.0 + nose_dy, 3.0, 2.0, fur);
-    px(4.0, -7.0 + nose_dy, 1.0, 1.0, ear_in);
-    // Cream snout, nose & focused eyes
-    px(9.0, -3.0 + nose_dy, 4.0, 3.0, cream);
-    px(12.0, -3.0 + nose_dy, 1.0, 1.0, outline);
-    px(8.0, -4.0 + nose_dy, 1.0, 2.0, outline);
-    px(10.0, -4.0 + nose_dy, 1.0, 2.0, outline);
 }
 
 fn draw_entity(game: &Game, art: &Art, defeat_fx: &DefeatFx, e: &Entity, cx: i32, cy: i32) {
@@ -4360,7 +4166,7 @@ fn draw_entity(game: &Game, art: &Art, defeat_fx: &DefeatFx, e: &Entity, cx: i32
             draw_bouncer(x, y, revealed, anim, s.frame);
         }
         "moonwing_cloak" => {
-            draw_moonwing_pickup(x, y, s.frame);
+            draw_moonwing_pickup(art, x, y, s.frame);
         }
         _ => {
             let def = &game.level.defs[&e.kind];
@@ -4596,10 +4402,10 @@ fn draw_world(
         };
 
         if p.gliding {
-            draw_gliding_fox(x, feet_y, p, s.frame, fox_tint);
+            draw_gliding_fox(art, x, feet_y, p, s.frame, fox_tint);
         } else {
             if p.powerup == Powerup::Moonwing {
-                draw_worn_moonwing_cloak(x, feet_y, p, s.frame, fox_tint);
+                draw_worn_moonwing_cloak(art, x, feet_y, p, s.frame, fox_tint);
             }
             let fox_frame = player_fox_frame(game);
             draw_texture_ex(
