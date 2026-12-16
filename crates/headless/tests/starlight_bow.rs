@@ -360,3 +360,100 @@ fn enemy_hit_strips_starlight_bow_with_damage_buffer_and_save_restore_is_determi
     assert_eq!(gh.state.player.bow_cooldown, 0);
     assert!(gh.state.player.y <= start_y + SUB);
 }
+
+#[test]
+fn arrow_collects_coins_and_moon_coins_without_stopping_and_respects_blockers() {
+    let c = content();
+
+    // 1. Standing arrow passes through multiple regular coins + a Moon Coin and still defeats
+    // the walker behind them, while leaving coins past the walker untouched.
+    let level = make_level(
+        &[
+            "........................................",
+            "........................................",
+            "..P...oo.O.o...w..o.....................",
+            "########################################",
+        ],
+        r#"legend: { 'w': "walker" },"#,
+    );
+    let mut g = Game::new(level, c.feel.clone(), 0, &c.scripts);
+    g.step(Buttons::NONE, &c.scripts);
+    g.state.player.powerup = Powerup::StarlightBow;
+
+    g.step(Buttons::RUN, &c.scripts);
+    for _ in 0..45 {
+        g.step(Buttons::NONE, &c.scripts);
+    }
+    assert_eq!(
+        g.state.coins, 3,
+        "arrow should pierce and collect all 3 regular coins before the walker, not the coin behind it"
+    );
+    assert_eq!(
+        g.state.moon_coins, 1,
+        "arrow should collect the Moon Coin along its flight path"
+    );
+    assert!(
+        g.state.entities.is_empty(),
+        "collecting coins must not consume the arrow before it defeats the walker"
+    );
+    assert!(g.state.arrows.is_empty());
+
+    // 2. Arrow collects a Moon Coin flush in front of a solid wall, but never collects coins
+    // behind the wall.
+    let level_wall = make_level(
+        &[
+            "........................................",
+            "...........#............................",
+            "..P.....oO.#oO..........................",
+            "########################################",
+        ],
+        "",
+    );
+    let mut gw = Game::new(level_wall, c.feel.clone(), 0, &c.scripts);
+    gw.step(Buttons::NONE, &c.scripts);
+    gw.state.player.powerup = Powerup::StarlightBow;
+
+    gw.step(Buttons::RUN, &c.scripts);
+    for _ in 0..35 {
+        gw.step(Buttons::NONE, &c.scripts);
+    }
+    assert!(
+        gw.state.arrows.is_empty(),
+        "arrow should stop on solid wall"
+    );
+    assert_eq!(
+        gw.state.coins, 1,
+        "arrow should collect the coin in front of the wall, not the one behind it"
+    );
+    assert_eq!(
+        gw.state.moon_coins, 1,
+        "arrow should collect the Moon Coin flush in front of the wall, not the one behind it"
+    );
+
+    // 3. Crouch shot collects coins inside a 1-tile-tall tunnel.
+    let level_crouch = make_level(
+        &[
+            "........................................",
+            ".......##########.......................",
+            "..P......oo.O...........................",
+            "########################################",
+        ],
+        "",
+    );
+    let mut gc = Game::new(level_crouch, c.feel.clone(), 0, &c.scripts);
+    gc.step(Buttons::NONE, &c.scripts);
+    gc.state.player.powerup = Powerup::StarlightBow;
+    gc.step(Buttons::DOWN, &c.scripts);
+    gc.step(Buttons::DOWN.with(Buttons::RUN), &c.scripts);
+    for _ in 0..45 {
+        gc.step(Buttons::DOWN, &c.scripts);
+    }
+    assert_eq!(
+        gc.state.coins, 2,
+        "crouch shot should collect regular coins inside a 1-tile tunnel"
+    );
+    assert_eq!(
+        gc.state.moon_coins, 1,
+        "crouch shot should collect Moon Coin inside a 1-tile tunnel"
+    );
+}

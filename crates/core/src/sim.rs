@@ -2484,8 +2484,9 @@ impl Game {
         p.bow_cooldown = self.feel.bow_cooldown_frames;
     }
 
-    /// Advance active Starlight Arrows straight horizontally, defeating harmful enemies and
-    /// stopping cleanly on solid tiles, solid slopes, or solid entities (e.g. stones).
+    /// Advance active Starlight Arrows straight horizontally, defeating harmful enemies,
+    /// collecting overlapping coins, and stopping cleanly on solid tiles, solid slopes, or solid
+    /// entities (e.g. stones).
     fn step_arrows(&mut self) {
         if self.state.arrows.is_empty() {
             return;
@@ -2554,6 +2555,9 @@ impl Game {
                     consumed = true;
                     break;
                 }
+
+                // 3. Collect any overlapping coins or Moon Coins without stopping the arrow.
+                self.collect_coins_overlapping(&[abox]);
             }
 
             if !consumed && arrow.life > 0 {
@@ -2706,6 +2710,13 @@ impl Game {
             }
             let def = &self.level.defs[&e.kind];
             collectors.push((e.x, e.y, self.entity_w_sub(e), def.h * SUB));
+        }
+        self.collect_coins_overlapping(&collectors);
+    }
+
+    fn collect_coins_overlapping(&mut self, collectors: &[(i32, i32, i32, i32)]) {
+        if self.level.coins.is_empty() || self.state.status != Status::Playing {
+            return;
         }
         for (idx, coin) in self.level.coins.iter().enumerate() {
             if self.state.is_coin_collected(idx) {
