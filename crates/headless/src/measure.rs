@@ -421,10 +421,16 @@ pub fn render_frame_rgb(game: &Game) -> Vec<u8> {
             "shudder_platform" => [186, 124, 64],
             "moving_platform" => [216, 168, 84],
             "bouncer" | "hidden_bouncer" => [216, 94, 126],
+            "moonwing_cloak" => [88, 96, 186],
             _ => [255, 0, 255],
         };
         fill_rect(&mut buf, ex, ey, ew, def.h, col);
-        if !def.platform && !matches!(e.kind.as_str(), "bouncer" | "hidden_bouncer") {
+        if !def.platform
+            && !matches!(
+                e.kind.as_str(),
+                "bouncer" | "hidden_bouncer" | "moonwing_cloak"
+            )
+        {
             fill_rect(&mut buf, ex + 3, ey + 3, 2, 2, WHITE);
             fill_rect(&mut buf, ex + ew - 5, ey + 3, 2, 2, WHITE);
         }

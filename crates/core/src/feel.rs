@@ -86,6 +86,51 @@ pub struct Feel {
     /// Carry-out slide deceleration on flat ground, sub-pixels per frame^2.
     #[serde(default = "default_slope_slide_flat_decel")]
     pub slope_slide_flat_decel: i32,
+    /// Terminal fall speed while slow-falling with the Moonwing Cloak (Jump held while falling).
+    #[serde(default = "default_slow_fall_max")]
+    pub slow_fall_max: i32,
+    /// Deceleration arresting fast downward velocity when entering slow-fall, sub-pixels per frame^2.
+    #[serde(default = "default_slow_fall_brake")]
+    pub slow_fall_brake: i32,
+    /// Top horizontal speed during a Moonwing horizontal glide, sub-pixels per frame.
+    #[serde(default = "default_glide_max")]
+    pub glide_max: i32,
+    /// Initial horizontal acceleration at vx = 0 during a Moonwing glide, sub-pixels per frame^2.
+    #[serde(default = "default_glide_accel_min")]
+    pub glide_accel_min: i32,
+    /// Peak horizontal acceleration at top glide speed (progressive wind buildup), sub-pixels per frame^2.
+    #[serde(default = "default_glide_accel_max")]
+    pub glide_accel_max: i32,
+    /// Air-braking deceleration when reversing direction during a glide, sub-pixels per frame^2.
+    #[serde(default = "default_glide_brake_decel")]
+    pub glide_brake_decel: i32,
+    /// Gentle coasting drag when D-pad is neutral while holding Run in a glide, sub-pixels per frame^2.
+    #[serde(default = "default_glide_neutral_decel")]
+    pub glide_neutral_decel: i32,
+    /// Target descent speed at vx = 0 during a Moonwing glide, sub-pixels per frame.
+    #[serde(default = "default_glide_fall_slow")]
+    pub glide_fall_slow: i32,
+    /// Target descent speed at top horizontal glide speed (lift flattens descent), sub-pixels per frame.
+    #[serde(default = "default_glide_fall_fast")]
+    pub glide_fall_fast: i32,
+    /// Vertical acceleration toward glide target descent when currently rising / descending slower.
+    #[serde(default = "default_glide_vy_down_accel")]
+    pub glide_vy_down_accel: i32,
+    /// Vertical deceleration arresting faster falls toward glide target descent.
+    #[serde(default = "default_glide_vy_up_accel")]
+    pub glide_vy_up_accel: i32,
+    /// Percentage of target descent speed while actively air-braking (buoyancy cushion).
+    #[serde(default = "default_glide_brake_lift_pct")]
+    pub glide_brake_lift_pct: i32,
+    /// Invulnerability duration in frames after losing a powerup to enemy damage.
+    #[serde(default = "default_hurt_invuln_frames")]
+    pub hurt_invuln_frames: u8,
+    /// Horizontal knockback speed when losing a powerup, sub-pixels per frame.
+    #[serde(default = "default_hurt_knockback_vx")]
+    pub hurt_knockback_vx: i32,
+    /// Upward hop velocity when losing a powerup, sub-pixels per frame.
+    #[serde(default = "default_hurt_knockback_vy")]
+    pub hurt_knockback_vy: i32,
 }
 
 fn default_player_crouch_h() -> i32 {
@@ -134,6 +179,66 @@ fn default_slope21_slide_accel() -> i32 {
 
 fn default_slope_slide_flat_decel() -> i32 {
     16
+}
+
+fn default_slow_fall_max() -> i32 {
+    288
+}
+
+fn default_slow_fall_brake() -> i32 {
+    48
+}
+
+fn default_glide_max() -> i32 {
+    920
+}
+
+fn default_glide_accel_min() -> i32 {
+    10
+}
+
+fn default_glide_accel_max() -> i32 {
+    24
+}
+
+fn default_glide_brake_decel() -> i32 {
+    24
+}
+
+fn default_glide_neutral_decel() -> i32 {
+    7
+}
+
+fn default_glide_fall_slow() -> i32 {
+    340
+}
+
+fn default_glide_fall_fast() -> i32 {
+    115
+}
+
+fn default_glide_vy_down_accel() -> i32 {
+    20
+}
+
+fn default_glide_vy_up_accel() -> i32 {
+    28
+}
+
+fn default_glide_brake_lift_pct() -> i32 {
+    65
+}
+
+fn default_hurt_invuln_frames() -> u8 {
+    90
+}
+
+fn default_hurt_knockback_vx() -> i32 {
+    384
+}
+
+fn default_hurt_knockback_vy() -> i32 {
+    640
 }
 
 impl Feel {

@@ -11,4 +11,5 @@
     "moving_platform": (script: "moving_platform", w: 48, h: 8, gravity: false, stompable: false, harmful: false, tile_collide: false, platform: true),
     "bouncer": (script: "bouncer", w: 16, h: 16, gravity: false, stompable: false, harmful: false, tile_collide: false),
     "hidden_bouncer": (script: "bouncer", w: 16, h: 16, gravity: false, stompable: false, harmful: false, tile_collide: false),
+    "moonwing_cloak": (script: "moonwing_cloak", w: 14, h: 14, gravity: false, stompable: false, harmful: false, tile_collide: false),
 }

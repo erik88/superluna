@@ -1,0 +1,95 @@
+// Starlight Soar: Moonwing Cloak showcase featuring wide valley glides, slow-fall shafts,
+// an under-cliff air-brake turnaround, a sky archway, and a high-speed capstone canyon soar.
+(
+    id: "moonlit-2",
+    name: "Starlight Soar",
+    music: Some("03-athletic-groove.mp3"),
+    legend: { 'w': "walker", 'h': "hopper", 'r': "roller" },
+    semisolids: [
+        (x: 38, y: 6, w: 8, h: 5, style: "timber"),
+        (x: 68, y: 8, w: 6, h: 10, style: "meadow"),
+        (x: 102, y: 7, w: 5, h: 11, style: "moss"),
+    ],
+    entities: [
+        // Opening Moonwing Cloak right on the starting cliff crest
+        (kind: "moonwing_cloak", x: Some(9), y: Some(7)),
+        // Bouncer on the Act 1 landing terrace launching onto the high timber lookout
+        (kind: "bouncer", x: Some(36), y: Some(11)),
+        // Moving platform across the Act 2 slow-fall shaft
+        (
+            kind: "moving_platform",
+            width_tiles: Some(3),
+            path: Some((
+                points: [(52, 14), (56, 14)],
+                mode: PingPong,
+                speed: Some(112),
+                pause_frames: 14,
+                track: true,
+            )),
+        ),
+        // Spare Moonwing Cloak on the Act 2 exit terrace
+        (kind: "moonwing_cloak", x: Some(61), y: Some(15)),
+        // Bouncer on the stepping ledge launching onto the Act 3 glide spire
+        (kind: "bouncer", x: Some(66), y: Some(12)),
+        // Lower fallback platforms under the sky archway
+        (kind: "shudder_platform", x: Some(77), y: Some(15)),
+        (kind: "falling_platform", x: Some(85), y: Some(15)),
+        // Mid-chasm bouncer & patrolling twilight bird after the archway
+        (kind: "bouncer", x: Some(91), y: Some(13)),
+        (
+            kind: "bird",
+            path: Some((
+                points: [(88, 6), (93, 4), (96, 7), (91, 8)],
+                mode: Loop,
+                speed: Some(184),
+                smooth: true,
+            )),
+        ),
+        // Diagonal moon-rail lift + stepping bouncer up to the grand-finale launch spire
+        (
+            kind: "moving_platform",
+            width_tiles: Some(3),
+            path: Some((
+                points: [(99, 13), (102, 7)],
+                mode: PingPong,
+                speed: Some(144),
+                pause_frames: 14,
+                track: true,
+            )),
+        ),
+        (kind: "bouncer", x: Some(102), y: Some(14)),
+        (kind: "bouncer", x: Some(103), y: Some(10)),
+        // Final Moonwing Cloak on the launch spire so every player gets the finale soar
+        (kind: "moonwing_cloak", x: Some(104), y: Some(6)),
+        // Finale canyon bird swooping beneath the high glide arc
+        (
+            kind: "bird",
+            path: Some((
+                points: [(109, 11), (113, 9), (116, 12)],
+                mode: PingPong,
+                speed: Some(192),
+                smooth: true,
+            )),
+        ),
+    ],
+    rows: [
+        "..............................................................................................................................",
+        "..............................................................................................................................",
+        "..............................................................................................................................",
+        "..............................................................................................................................",
+        "..............................................................................................................................",
+        "..............................................................................................................................",
+        "................o.............................................................................................o.o..O..........",
+        "..P................o..........................................................########..........................o.............",
+        "##############........o............................................................................................o..........",
+        "##############...........o..........................o..........................ooo.O..........................................",
+        "##############...........................O....................................========........................................",
+        "##############.................w.......======.......o...............................................====......................",
+        "##############.............############...................................................................................G...",
+        "##############.............############.............o...........====......................................................G...",
+        "##############.............############...................................................................................G...",
+        "##############.............############.......................w..............................#############...........#########",
+        "##############.............############.....######.........#########.........................#############...........#########",
+        "##############.............############.....######.........#########.........................#############...........#########",
+    ],
+)

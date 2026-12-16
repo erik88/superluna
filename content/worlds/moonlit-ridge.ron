@@ -31,6 +31,13 @@
             y: 6,
             kind: Level(level_id: "moonlit-1"),
         ),
+        (
+            id: "moonlit-2",
+            name: Some("Starlight Soar"),
+            x: 15,
+            y: 3,
+            kind: Level(level_id: "moonlit-2"),
+        ),
     ],
     edges: [
         (
@@ -50,12 +57,21 @@
             unlock: MoonCoins(3),
             style: MoonBridge,
         ),
+        (
+            id: "moonlit1-to-moonlit2",
+            from: "moonlit-1",
+            to: "moonlit-2",
+            from_dir: Some(Up),
+            to_dir: Some(Down),
+            unlock: ClearedExit(level: "moonlit-1", exit: "normal"),
+            style: MoonBridge,
+        ),
     ],
     rows: [
         "~~~~~~~~~~~~~~~~~~~~",
         "~~rrTT..m..^^..TTr~~",
-        "~rTT.,...^^^^^.,TTr~",
-        "~rT.t..~~~.^..m..Tr~",
+        "~rTT.,...^^^^^sssTr~",
+        "~rT.t..~~~.^..sssTr~",
         "~r.,..~~~~~~...s.Tr~",
         "~r..m.~~~~~~~.sss.r~",
         "~r....~~~~~~..sss.r~",

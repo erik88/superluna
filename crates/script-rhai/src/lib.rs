@@ -7,11 +7,12 @@
 //! - Reads (sub-pixels, 256 per pixel): `x`, `y`, `vx`, `vy`, `player_vx`, `player_vy`.
 //! - Reads: `id`, `kind`, `frame`, `on_ground`, `hit_wall_left`, `hit_wall_right`, `harmful`,
 //!   `solid`, `platform`, `player_standing`, `player_facing`, `player_run`, `player_up`,
-//!   `player_down`, `player_carrying`, `is_carried`.
+//!   `player_down`, `player_carrying`, `player_powerup`, `is_carried`.
 //! - Script state: `e.get_var("name")` (0 if unset), `e.set_var("name", value)`.
 //! - Commands: `e.set_vx(v)`, `e.set_vy(v)`, `e.emit("event")`, `e.remove()`, `e.remove_other()`,
 //!   `e.hurt_player()`, `e.carry()`, `e.no_bounce()`, `e.set_collect_coins(flag)`,
-//!   `e.win_exit("secret")`, `e.bounce_player(side_vx, up_vy, up_vy_held, down_vy)`.
+//!   `e.win_exit("secret")`, `e.bounce_player(side_vx, up_vy, up_vy_held, down_vy)`,
+//!   `e.grant_powerup("moonwing")`.
 //! - Queries: `e.solid_at(px, py)`, `e.floor_at(px, py)`, `e.rand(n)` (deterministic, 0..n),
 //!   `e.path_len`, `e.path_mode` (0 ping-pong, 1 loop, 2 once), `e.path_speed`, `e.path_pause`,
 //!   `e.path_phase`, `e.path_x(dist)`, `e.path_y(dist)`.
@@ -146,6 +147,9 @@ impl RhaiBackend {
         engine.register_get("player_carrying", |c: &mut Ctx| {
             c.input.player.carrying != 0
         });
+        engine.register_get("player_powerup", |c: &mut Ctx| {
+            c.input.player.powerup.clone()
+        });
         engine.register_get("is_carried", |c: &mut Ctx| {
             c.input.player.carrying == c.input.me.id
         });
@@ -206,6 +210,9 @@ impl RhaiBackend {
                 })
             },
         );
+        engine.register_fn("grant_powerup", |c: &mut Ctx, name: &str| {
+            c.push(Command::GrantPowerup(name.to_string()))
+        });
 
         engine.register_type_with_name::<OtherEntity>("OtherEntity");
         engine.register_get("id", |o: &mut OtherEntity| i64::from(o.0.id));

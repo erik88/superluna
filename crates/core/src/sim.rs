@@ -17,6 +17,44 @@ pub enum Status {
     Dead,
 }
 
+/// Active player powerup for the current level run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Powerup {
+    #[default]
+    None,
+    /// Moonwing Cloak: Jump-hold slow-fall, Run+L/R progressive horizontal gliding, and 1-hit buffer.
+    Moonwing,
+}
+
+impl Powerup {
+    pub fn is_none(&self) -> bool {
+        *self == Powerup::None
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Powerup::None => "",
+            Powerup::Moonwing => "moonwing",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "" | "none" => Some(Powerup::None),
+            "moonwing" => Some(Powerup::Moonwing),
+            _ => None,
+        }
+    }
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
     /// Top-left of the hitbox, sub-pixels.
@@ -50,12 +88,31 @@ pub struct Player {
     /// Platform entity id the player is currently standing on, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub riding_platform: Option<u32>,
+    /// Active powerup granted in this level (per-level, stripped on enemy hit).
+    #[serde(default, skip_serializing_if = "Powerup::is_none")]
+    pub powerup: Powerup,
+    /// Whether the player is currently in a horizontal Moonwing glide.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gliding: bool,
+    /// Whether the player is actively air-braking against their horizontal glide direction.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub glide_braking: bool,
+    /// Whether the player is currently upright slow-falling (Jump held while falling with Moonwing).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub slow_falling: bool,
+    /// True once Run has been released while airborne with Moonwing, allowing immediate midair
+    /// glide initiation even while rising (whereas a continuous running jump arcs upright to apex).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub air_run_released: bool,
+    /// Remaining invulnerability frames after losing a powerup to enemy damage.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub invuln: u8,
 }
 
 impl Player {
-    /// Whether the player currently uses the compact hitbox height (crouching or slope-sliding).
+    /// Whether the player currently uses the compact hitbox height (crouching, slope-sliding, or gliding).
     pub fn is_compact(&self) -> bool {
-        self.crouching || self.sliding
+        self.crouching || self.sliding || self.gliding
     }
 }
 
@@ -765,6 +822,12 @@ impl Game {
             sliding: false,
             ground_slope: None,
             riding_platform: None,
+            powerup: Powerup::None,
+            gliding: false,
+            glide_braking: false,
+            slow_falling: false,
+            air_run_released: false,
+            invuln: 0,
         };
         let entities = level
             .spawns
@@ -1158,6 +1221,7 @@ impl Game {
         let p = &mut self.state.player;
         let dir = b.dir_x();
         let running = b.has(Buttons::RUN);
+        p.invuln = p.invuln.saturating_sub(1);
 
         // Crouch and slope-slide state transitions on the ground, keeping the player's feet anchored.
         // Airborne crouch/slide stays latched until landing (or jumping out of a slide).
@@ -1171,6 +1235,10 @@ impl Game {
             f.player_h * SUB,
         );
         if p.on_ground {
+            p.gliding = false;
+            p.glide_braking = false;
+            p.slow_falling = false;
+            p.air_run_released = false;
             if let Some(slope) = p.ground_slope {
                 let down_dir = slope.downhill_dir();
                 if b.has(Buttons::DOWN) && p.carrying.is_none() {
@@ -1212,11 +1280,48 @@ impl Game {
                 p.y -= dh;
                 p.crouching = false;
             }
+        } else {
+            // Moonwing Cloak airborne glide state transitions.
+            let has_moonwing = p.powerup == Powerup::Moonwing;
+            if has_moonwing && !running {
+                p.air_run_released = true;
+            }
+            let can_glide_now = has_moonwing && p.carrying.is_none() && running;
+            if p.gliding {
+                if !can_glide_now {
+                    p.gliding = false;
+                    p.glide_braking = false;
+                    if !p.crouching && !p.sliding {
+                        if can_stand {
+                            p.y -= dh;
+                        } else {
+                            p.crouching = true;
+                        }
+                    }
+                }
+            } else if can_glide_now && dir != 0 && (p.vy >= 0 || p.air_run_released) {
+                if !p.is_compact() {
+                    p.y += dh;
+                }
+                p.gliding = true;
+                p.glide_braking = false;
+                p.slow_falling = false;
+                p.crouching = false;
+                p.sliding = false;
+                p.facing = if p.vx > 0 {
+                    1
+                } else if p.vx < 0 {
+                    -1
+                } else {
+                    dir
+                };
+            }
         }
 
         let forced_crawl =
             p.crouching && !p.sliding && p.on_ground && !b.has(Buttons::DOWN) && !can_stand;
-        let allow_turn = !p.sliding && (!p.crouching || !p.on_ground || p.vx == 0 || forced_crawl);
+        let allow_turn =
+            !p.gliding && !p.sliding && (!p.crouching || !p.on_ground || p.vx == 0 || forced_crawl);
         if dir != 0 && allow_turn {
             if p.carrying.is_some() && dir != p.facing {
                 p.carry_turn = CARRY_TURN_FRAMES;
@@ -1345,6 +1450,42 @@ impl Game {
             } else {
                 p.vx = approach(p.vx, 0, f.release_decel);
             }
+        } else if p.gliding {
+            // Moonwing Cloak horizontal glide (Progressive Lift):
+            // builds successively faster in the steered direction; reversing direction brakes
+            // smoothly in an air-brake stance until crossing zero and turning around; neutral
+            // input while holding Run coasts with light drag.
+            let abs_vx = p.vx.abs();
+            if dir != 0 && p.vx * dir < 0 {
+                p.glide_braking = true;
+                p.vx = approach(p.vx, 0, f.glide_brake_decel);
+                p.facing = if p.vx > 0 {
+                    1
+                } else if p.vx < 0 {
+                    -1
+                } else {
+                    dir
+                };
+            } else if dir != 0 {
+                p.glide_braking = false;
+                p.facing = dir;
+                let accel = f.glide_accel_min
+                    + (f.glide_accel_max - f.glide_accel_min) * abs_vx.min(f.glide_max)
+                        / f.glide_max.max(1);
+                if p.vx * dir <= f.glide_max {
+                    p.vx = approach(p.vx, dir * f.glide_max, accel);
+                } else {
+                    p.vx = approach(p.vx, dir * f.glide_max, f.glide_neutral_decel);
+                }
+            } else {
+                p.glide_braking = false;
+                p.vx = approach(p.vx, 0, f.glide_neutral_decel);
+                if p.vx > 0 {
+                    p.facing = 1;
+                } else if p.vx < 0 {
+                    p.facing = -1;
+                }
+            }
         } else if dir != 0 {
             if p.vx * dir < 0 {
                 // Crisp midair braking when steering against current horizontal velocity.
@@ -1361,8 +1502,10 @@ impl Game {
             p.buffer = f.buffer_frames.saturating_add(1);
         }
         if p.buffer > 0 && (p.on_ground || p.coyote > 0) {
-            if p.sliding {
+            if p.sliding || p.gliding {
                 p.sliding = false;
+                p.gliding = false;
+                p.glide_braking = false;
                 if can_stand {
                     p.y -= dh;
                 } else {
@@ -1376,14 +1519,46 @@ impl Game {
             p.on_ground = false;
             p.ground_slope = None;
             p.riding_platform = None;
+            p.slow_falling = false;
         }
 
-        // Gravity & terminal fall speed: holding jump gives lighter gravity and slightly lower
-        // terminal fall speed throughout the air (both rising and falling).
+        // Gravity, Moonwing glide lift, or Moonwing slow-fall.
         let held = b.has(Buttons::JUMP);
-        let g = if held { f.gravity_held } else { f.gravity };
-        let cap = if held { f.max_fall_held } else { f.max_fall };
-        p.vy = (p.vy + g).min(cap);
+        if p.gliding {
+            let speed = p.vx.abs().min(f.glide_max);
+            let mut target_vy = f.glide_fall_slow
+                - (f.glide_fall_slow - f.glide_fall_fast) * speed / f.glide_max.max(1);
+            if p.glide_braking && p.vx.abs() > 200 {
+                target_vy = target_vy * f.glide_brake_lift_pct / 100;
+            }
+            if p.vy < 0 {
+                // While still rising after a midair trigger, use normal gravity so gliding never
+                // grants extra jump height above a regular jump.
+                let g = if held { f.gravity_held } else { f.gravity };
+                p.vy = (p.vy + g).min(target_vy);
+            } else {
+                let v_step = if p.vy < target_vy {
+                    f.glide_vy_down_accel
+                } else {
+                    f.glide_vy_up_accel
+                };
+                p.vy = approach(p.vy, target_vy, v_step);
+            }
+            p.slow_falling = false;
+        } else if !p.on_ground && p.powerup == Powerup::Moonwing && held && p.vy > 0 {
+            // Jump-hold while falling: upright Moonwing slow-fall parachute descent.
+            p.slow_falling = true;
+            if p.vy > f.slow_fall_max {
+                p.vy = approach(p.vy, f.slow_fall_max, f.slow_fall_brake);
+            } else {
+                p.vy = (p.vy + f.gravity_held).min(f.slow_fall_max);
+            }
+        } else {
+            p.slow_falling = false;
+            let g = if held { f.gravity_held } else { f.gravity };
+            let cap = if held { f.max_fall_held } else { f.max_fall };
+            p.vy = (p.vy + g).min(cap);
+        }
 
         let was_on_ground = p.on_ground;
         let prev_slope = p.ground_slope;
@@ -1406,20 +1581,43 @@ impl Game {
         p.on_ground = c.ground;
         p.ground_slope = if c.ground { c.slope } else { None };
         p.riding_platform = if c.ground { c.platform } else { None };
+        if p.gliding && (c.left || c.right) && !p.on_ground {
+            // Wall contact cleanly exits horizontal glide (keeping compact crouch if under a low ceiling).
+            p.gliding = false;
+            p.glide_braking = false;
+            let wall_can_stand = !box_hits_solid_any(
+                &self.level,
+                &solids,
+                p.x,
+                p.y - dh,
+                f.player_w * SUB,
+                f.player_h * SUB,
+            );
+            if wall_can_stand {
+                p.y -= dh;
+            } else {
+                p.crouching = true;
+            }
+        }
         if p.on_ground && !was_on_ground {
-            // Immediate 0-frame crouch/slide transition on landing, keeping feet anchored.
+            // Immediate 0-frame crouch/slide/glide-exit transition on landing, keeping feet anchored.
+            p.slow_falling = false;
+            p.air_run_released = false;
+            let was_gliding = p.gliding;
+            p.gliding = false;
+            p.glide_braking = false;
             if p.sliding {
                 // Landing while sliding continues sliding smoothly onto slope or flat ground.
             } else if b.has(Buttons::DOWN) {
-                if !p.crouching {
+                if !p.crouching && !was_gliding {
                     p.y += dh;
-                    p.crouching = true;
                 }
+                p.crouching = true;
                 if p.ground_slope.is_some() && p.carrying.is_none() {
                     p.crouching = false;
                     p.sliding = true;
                 }
-            } else if p.crouching {
+            } else if p.crouching || was_gliding {
                 let landing_can_stand = !box_hits_solid_any(
                     &self.level,
                     &solids,
@@ -1431,6 +1629,8 @@ impl Game {
                 if landing_can_stand {
                     p.y -= dh;
                     p.crouching = false;
+                } else {
+                    p.crouching = true;
                 }
             }
         }
@@ -1698,7 +1898,62 @@ impl Game {
             holding_up: self.state.prev_buttons.has(Buttons::UP),
             holding_down: self.state.prev_buttons.has(Buttons::DOWN),
             carrying: p.carrying.unwrap_or(0),
+            powerup: p.powerup.as_str().to_string(),
         }
+    }
+
+    /// Apply enemy damage to the player. If a powerup is active, strips the powerup and grants
+    /// brief invulnerability with a defensive hop instead of killing the player.
+    fn hurt_player(&mut self, hazard_center_x: Option<i32>) {
+        if self.state.status != Status::Playing || self.state.player.invuln > 0 {
+            return;
+        }
+        if self.state.player.powerup.is_none() {
+            self.state.status = Status::Dead;
+            return;
+        }
+        let solids = self.solid_entity_boxes(None, false);
+        let pw = self.feel.player_w * SUB;
+        let dh = (self.feel.player_h - self.feel.player_crouch_h) * SUB;
+        let was_gliding = self.state.player.gliding;
+        self.state.player.powerup = Powerup::None;
+        self.state.player.gliding = false;
+        self.state.player.glide_braking = false;
+        self.state.player.slow_falling = false;
+        self.state.player.air_run_released = false;
+        if was_gliding && !self.state.player.crouching && !self.state.player.sliding {
+            let can_stand = !box_hits_solid_any(
+                &self.level,
+                &solids,
+                self.state.player.x,
+                self.state.player.y - dh,
+                pw,
+                self.feel.player_h * SUB,
+            );
+            if can_stand {
+                self.state.player.y -= dh;
+            } else {
+                self.state.player.crouching = true;
+            }
+        }
+        let p = &mut self.state.player;
+        p.invuln = self.feel.hurt_invuln_frames;
+        let knock_dir = if let Some(hx) = hazard_center_x {
+            let px_center = p.x + pw / 2;
+            if px_center < hx { -1 } else { 1 }
+        } else if p.facing >= 0 {
+            -1
+        } else {
+            1
+        };
+        p.vx = knock_dir * self.feel.hurt_knockback_vx;
+        p.vy = -self.feel.hurt_knockback_vy;
+        p.on_ground = false;
+        p.ground_slope = None;
+        p.riding_platform = None;
+        p.coyote = 0;
+        p.sprint_charge = 0;
+        self.sync_carried();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1764,8 +2019,8 @@ impl Game {
         let up_vy_held = up_vy_held.clamp(0, MAX_SPEED);
         let down_vy = down_vy.clamp(0, MAX_SPEED);
 
-        // Exit slope-slide cleanly (un-compacting only when ceiling clearance allows).
-        if self.state.player.sliding {
+        // Exit slope-slide or horizontal glide cleanly (un-compacting only when ceiling allows).
+        if self.state.player.sliding || self.state.player.gliding {
             let dh = (self.feel.player_h - self.feel.player_crouch_h) * SUB;
             let can_stand = !box_hits_solid_any(
                 &self.level,
@@ -1776,6 +2031,9 @@ impl Game {
                 self.feel.player_h * SUB,
             );
             self.state.player.sliding = false;
+            self.state.player.gliding = false;
+            self.state.player.glide_braking = false;
+            self.state.player.slow_falling = false;
             if can_stand {
                 self.state.player.y -= dh;
             } else {
@@ -1878,7 +2136,9 @@ impl Game {
                     }
                 }
                 Command::HurtPlayer => {
-                    self.state.status = Status::Dead;
+                    let e = &self.state.entities[me_idx];
+                    let hx = e.x + self.entity_w_sub(e) / 2;
+                    self.hurt_player(Some(hx));
                 }
                 Command::Carry => {
                     if self.state.player.carrying.is_none() {
@@ -1924,6 +2184,11 @@ impl Game {
                     self.apply_bounce_player(
                         me_idx, prev_pbox, buttons, side_vx, up_vy, up_vy_held, down_vy,
                     );
+                }
+                Command::GrantPowerup(name) => {
+                    if let Some(pw) = Powerup::from_name(&name) {
+                        self.state.player.powerup = pw;
+                    }
                 }
             }
         }
@@ -2183,8 +2448,18 @@ impl Game {
                         self.player_h_sub(),
                     );
                 } else if harmful {
-                    self.state.status = Status::Dead;
-                    break;
+                    let hx = ebox.0 + ebox.2 / 2;
+                    self.hurt_player(Some(hx));
+                    if self.state.status != Status::Playing {
+                        break;
+                    }
+                    // Refresh player box in case damage knockback displaced the player.
+                    pbox = (
+                        self.state.player.x,
+                        self.state.player.y,
+                        self.feel.player_w * SUB,
+                        self.player_h_sub(),
+                    );
                 }
             }
         }

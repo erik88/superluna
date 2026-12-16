@@ -15,7 +15,7 @@ pub use level::{
     FloorSurface, Level, ParseError, PathMode, ResolvedSpawn, SemiSolid, SemiSolidCell,
     SemiSolidSlope, SlopeGrade, SlopeKind, SlopeRun, Tile,
 };
-pub use sim::{Entity, Game, Player, State, Status};
+pub use sim::{Entity, Game, Player, Powerup, State, Status};
 pub use superluna_script_api::{self as script_api, SUB, TILE_PX};
 pub use world::{
     LevelProgress, MAP_REVEAL_SPEED_SUB, MAP_WALK_SPEED_SUB, MapDir, MapEdge, MapNode, MapWalk,

@@ -92,6 +92,9 @@ pub struct PlayerView {
     pub holding_down: bool,
     /// Entity id currently carried by the player, or 0 if none.
     pub carrying: u32,
+    /// Active powerup id (empty string if none, e.g. `"moonwing"`).
+    #[serde(default)]
+    pub powerup: String,
 }
 
 /// Everything a handler may read.
@@ -166,6 +169,8 @@ pub enum Command {
         up_vy_held: i32,
         down_vy: i32,
     },
+    /// Grant the player a named powerup (e.g. `"moonwing"`).
+    GrantPowerup(String),
 }
 
 /// A scripting language implementation.

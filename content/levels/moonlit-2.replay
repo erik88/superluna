@@ -1,0 +1,15 @@
+# replay v1
+level moonlit-2
+seed 0
+inputs 80*RX 15*RJX 477*RX
+check 60 a8e2eea021bb2790
+check 120 20888c9e5b30f621
+check 180 dfca21ef159d970f
+check 240 750560ed3cc96ea3
+check 300 c2643776d0f0810c
+check 360 628510b1e4be40d7
+check 420 9b281489773f510d
+check 480 86633cccd3770600
+check 540 8eba8d4adc43b46e
+check 572 dabcfa9b8efedf16
+end won 572

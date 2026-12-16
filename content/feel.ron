@@ -58,4 +58,21 @@
     slope45_slide_accel: 38,
     slope21_slide_accel: 22,
     slope_slide_flat_decel: 16,
+
+    // Moonwing Cloak slow-fall, progressive horizontal gliding, air-braking, and damage hit-buffer.
+    slow_fall_max: 288,           // 1.125 px/frame gentle upright parachute descent
+    slow_fall_brake: 48,          // cushions faster falls smoothly into slow-fall
+    glide_max: 920,               // 3.59 px/frame (~1.22x sprint)
+    glide_accel_min: 10,          // gentle initial buildup
+    glide_accel_max: 24,          // accelerates successively faster as airspeed builds
+    glide_brake_decel: 24,        // ~0.64s smooth air-brake from top speed to turnaround
+    glide_neutral_decel: 7,       // light drag when coasting with neutral D-pad + Run held
+    glide_fall_slow: 340,         // 1.33 px/frame descent at low horizontal speed
+    glide_fall_fast: 115,         // 0.45 px/frame flat glide at top horizontal speed
+    glide_vy_down_accel: 20,
+    glide_vy_up_accel: 28,
+    glide_brake_lift_pct: 65,     // subtle buoyancy cushion while air-braking
+    hurt_invuln_frames: 90,       // 1.5s invulnerability after losing powerup
+    hurt_knockback_vx: 384,       // 1.50 px/frame knockback away from hazard
+    hurt_knockback_vy: 640,       // 2.50 px/frame defensive hop
 )
