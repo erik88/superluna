@@ -28,7 +28,14 @@ Read `README.md` first. It covers the layout, commands and the originality rules
   (and run full `scripts/ci.sh` before a release).
 - `scripts/doctor.sh` reports what this machine can do (build, play, web, push) and how to fix
   what's missing. Run `scripts/doctor.sh build web` before `scripts/ci.sh` on a new machine.
-- Script errors fail CI. Scripts read top-level constants as `global::NAME`.
+- Script errors fail checks (`superluna-cli check` / `scripts/ci.sh`). Scripts read top-level
+  constants as `global::NAME`.
+- **Always commit and push** completed changes when finishing a task (after verifying checks). The
+  user works across multiple devices and expects the remote branch to stay up to date.
+- **Persist durable notes and preferences in committed repo files** (such as this `AGENTS.md`),
+  never only in local/session memory, so they automatically carry over across devices.
+- Keep verification local (`scripts/ci.sh` / native cargo commands); do not add GitHub Actions
+  CI/CD workflows.
 
 ## Art direction
 - Aim for a warm, classic 16-bit SNES storybook pixel-art style.
