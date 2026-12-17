@@ -3,7 +3,7 @@
 //! Keys: arrows or A/D move, Z / Space / K jump / confirm, X / Shift / J run, Esc pause, R restart,
 //! M mute music, F2 reload content from disk (desktop), F5 save a replay of this attempt (desktop).
 //! Desktop gamepads: D-pad / Left Stick move, South/East jump / confirm, West/North/Triggers run,
-//! Select restarts anytime, Start pauses or confirms.
+//! Select restarts (double-tap for world map), Start pauses or confirms.
 
 mod moonwing_art;
 mod overworld;
@@ -2760,15 +2760,28 @@ struct PlayerHitTumble {
 /// Frontend-only visual & audio feedback when the player is hit by an enemy or falls into a pit.
 struct PlayerDeathFx {
     prev_status: Status,
+    active: bool,
+    ticks: u16,
+    restart_delay: u16,
     hit_tumble: Option<PlayerHitTumble>,
     flashes: Vec<ImpactFlash>,
     particles: Vec<DefeatParticle>,
 }
 
 impl PlayerDeathFx {
+    /// Max 60 Hz ticks after an enemy hit before automatically fading into a level restart.
+    const HIT_RESTART_DELAY_TICKS: u16 = 66;
+    /// Earliest 60 Hz tick an enemy-hit death may restart once the tumbling sprite leaves view.
+    const HIT_MIN_RESTART_TICKS: u16 = 45;
+    /// 60 Hz ticks after falling into a pit before automatically fading into a level restart.
+    const PIT_RESTART_DELAY_TICKS: u16 = 38;
+
     fn new(game: &Game) -> Self {
         Self {
             prev_status: game.state.status,
+            active: false,
+            ticks: 0,
+            restart_delay: 0,
             hit_tumble: None,
             flashes: Vec::new(),
             particles: Vec::new(),
@@ -2777,6 +2790,9 @@ impl PlayerDeathFx {
 
     fn reset(&mut self, game: &Game) {
         self.prev_status = game.state.status;
+        self.active = false;
+        self.ticks = 0;
+        self.restart_delay = 0;
         self.hit_tumble = None;
         self.flashes.clear();
         self.particles.clear();
@@ -2784,6 +2800,14 @@ impl PlayerDeathFx {
 
     fn hides_player(&self) -> bool {
         self.hit_tumble.is_some()
+    }
+
+    fn is_done(&self) -> bool {
+        self.active
+            && (self.ticks >= self.restart_delay
+                || (self.hit_tumble.is_none()
+                    && self.restart_delay == Self::HIT_RESTART_DELAY_TICKS
+                    && self.ticks >= Self::HIT_MIN_RESTART_TICKS))
     }
 
     fn spawn_hit_fx(&mut self, px: f32, py: f32, pw: f32, ph: f32, stand_h: f32, flip_x: bool) {
@@ -2916,13 +2940,19 @@ impl PlayerDeathFx {
             let pw = game.feel.player_w as f32;
             let ph = game.player_h_px() as f32;
             let stand_h = game.feel.player_h as f32;
+            self.active = true;
+            self.ticks = 0;
             if p.y > game.level.height_px() * SUB {
+                self.restart_delay = Self::PIT_RESTART_DELAY_TICKS;
                 self.spawn_pit_fx(px + pw * 0.5, level_h);
                 sfx = Some(PlayerDeathSfx::Pit);
             } else {
+                self.restart_delay = Self::HIT_RESTART_DELAY_TICKS;
                 self.spawn_hit_fx(px, py, pw, ph, stand_h, p.facing < 0);
                 sfx = Some(PlayerDeathSfx::Hit);
             }
+        } else if self.active {
+            self.ticks = self.ticks.saturating_add(1);
         }
         self.prev_status = game.state.status;
         sfx
@@ -5230,20 +5260,42 @@ impl FadeTransition {
         self.pending.is_some() || self.ticks > 0
     }
 
+    fn is_fading_out(&self) -> bool {
+        self.pending.is_some() && self.phase_out
+    }
+
+    fn is_returning_to_map(&self) -> bool {
+        matches!(self.pending, Some(PendingTransition::ReturnToMap))
+    }
+
+    fn clear(&mut self) {
+        self.phase_out = false;
+        self.ticks = 0;
+        self.pending = None;
+    }
+
     fn start(&mut self, action: PendingTransition) {
         if self.pending.is_some() {
             return;
         }
         self.phase_out = true;
-        self.ticks = 0;
         self.pending = Some(action);
+    }
+
+    fn force_return_to_map(&mut self) {
+        if self.is_returning_to_map() {
+            return;
+        }
+        self.phase_out = true;
+        self.pending = Some(PendingTransition::ReturnToMap);
     }
 
     /// Advance one 60 Hz frame. Returns the pending transition at the midpoint peak of black.
     fn step(&mut self) -> Option<PendingTransition> {
         if self.pending.is_some() && self.phase_out {
-            self.ticks += 1;
+            self.ticks = self.ticks.saturating_add(1);
             if self.ticks >= self.duration {
+                self.ticks = self.duration;
                 self.phase_out = false;
                 return self.pending.take();
             }
@@ -5255,6 +5307,46 @@ impl FadeTransition {
 
     fn alpha(&self) -> f32 {
         (self.ticks as f32 / self.duration as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// Outcome of pressing gamepad `Select` inside a level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectAction {
+    RestartLevel,
+    ReturnToMap,
+}
+
+/// Tracks gamepad `Select` taps inside a level: a single press restarts the level immediately,
+/// and a second press within [`Self::DOUBLE_TAP_WINDOW_TICKS`] returns to the world map.
+struct SelectTapTracker {
+    window_ticks: u8,
+}
+
+impl SelectTapTracker {
+    /// 60 Hz ticks allowed between two `Select` presses to return to the world map (0.75 s).
+    const DOUBLE_TAP_WINDOW_TICKS: u8 = 45;
+
+    fn new() -> Self {
+        Self { window_ticks: 0 }
+    }
+
+    fn reset(&mut self) {
+        self.window_ticks = 0;
+    }
+
+    fn tick(&mut self) {
+        self.window_ticks = self.window_ticks.saturating_sub(1);
+    }
+
+    fn on_press(&mut self) -> SelectAction {
+        if self.window_ticks > 0 {
+            self.window_ticks = 0;
+            SelectAction::ReturnToMap
+        } else {
+            self.window_ticks = Self::DOUBLE_TAP_WINDOW_TICKS;
+            SelectAction::RestartLevel
+        }
     }
 }
 
@@ -5327,6 +5419,7 @@ async fn main() {
     let mut overworld_fx = OverworldFx::new();
     let mut pause_menu = PauseMenu::new();
     let mut fade = FadeTransition::new();
+    let mut select_taps = SelectTapTracker::new();
 
     let make_game = |l: &Loaded, level_id: &str| {
         let level = l
@@ -5532,6 +5625,7 @@ async fn main() {
                             game = make_game(&loaded, level_id);
                             level_clear_recorded = false;
                             pause_menu.close();
+                            select_taps.reset();
                             sprint_fx.reset();
                             defeat_fx.reset(&game);
                             coin_fx.reset(&game);
@@ -5566,8 +5660,42 @@ async fn main() {
                     message_until = now + 4.0;
                 }
 
-                // Pause toggle (Esc or Start while playing)
-                if !fade.is_active()
+                // Gamepad Select: first tap restarts immediately; second tap within the
+                // double-tap window returns to the world map.
+                if pad.select_pressed
+                    && game.state.status != Status::Won
+                    && !fade.is_returning_to_map()
+                {
+                    match select_taps.on_press() {
+                        SelectAction::RestartLevel => {
+                            pause_menu.close();
+                            fade.clear();
+                            game = make_game(&loaded, &level_id);
+                            level_clear_recorded = false;
+                            sprint_fx.reset();
+                            defeat_fx.reset(&game);
+                            coin_fx.reset(&game);
+                            platform_fx.reset(&game);
+                            bouncer_fx.reset(&game);
+                            moonwing_fx.reset(&game);
+                            bow_fx.reset(&game);
+                            player_death_fx.reset(&game);
+                            level_clear_fx.reset(&game);
+                            recording.clear();
+                            let _ = music.set_track(game.level.music.as_deref(), false).await;
+                            message = "Select again: world map".into();
+                            message_until = now
+                                + SelectTapTracker::DOUBLE_TAP_WINDOW_TICKS as f64
+                                    / superluna_core::FPS as f64;
+                        }
+                        SelectAction::ReturnToMap => {
+                            pause_menu.close();
+                            message_until = 0.0;
+                            play_sfx(map_step_sfx.as_ref(), music.muted, MAP_SFX_VOLUME);
+                            fade.force_return_to_map();
+                        }
+                    }
+                } else if !fade.is_active()
                     && game.state.status == Status::Playing
                     && (is_key_pressed(KeyCode::Escape) || pad.start_pressed)
                 {
@@ -5591,6 +5719,7 @@ async fn main() {
                             PauseChoice::Resume => pause_menu.close(),
                             PauseChoice::Restart => {
                                 pause_menu.close();
+                                select_taps.reset();
                                 game = make_game(&loaded, &level_id);
                                 level_clear_recorded = false;
                                 sprint_fx.reset();
@@ -5607,17 +5736,18 @@ async fn main() {
                             }
                             PauseChoice::WorldMap => {
                                 pause_menu.close();
+                                select_taps.reset();
                                 play_sfx(map_step_sfx.as_ref(), music.muted, MAP_SFX_VOLUME);
                                 fade.start(PendingTransition::ReturnToMap);
                             }
                         }
                     }
                 } else if !fade.is_active() && game.state.status != Status::Won {
-                    // Instant retry on R / Select (or Start while dead).
+                    // Instant retry on R (or Start while dead).
                     let restart_pressed = is_key_pressed(KeyCode::R)
-                        || pad.select_pressed
                         || (pad.start_pressed && game.state.status == Status::Dead);
                     if restart_pressed {
+                        select_taps.reset();
                         game = make_game(&loaded, &level_id);
                         level_clear_recorded = false;
                         sprint_fx.reset();
@@ -5632,6 +5762,7 @@ async fn main() {
                         recording.clear();
                         let _ = music.set_track(game.level.music.as_deref(), false).await;
                     } else if game.state.status == Status::Dead && is_key_pressed(KeyCode::Escape) {
+                        select_taps.reset();
                         fade.start(PendingTransition::ReturnToMap);
                     }
                 }
@@ -5642,12 +5773,14 @@ async fn main() {
         let mut pending_map_confirm = matches!(mode, ScreenMode::Overworld) && confirm_edge;
         acc = (acc + get_frame_time() as f64).min(dt * 5.0);
         while acc >= dt {
+            select_taps.tick();
             if let Some(transition) = fade.step() {
                 match transition {
                     PendingTransition::EnterLevel(level_id) => {
                         game = make_game(&loaded, &level_id);
                         level_clear_recorded = false;
                         pause_menu.close();
+                        select_taps.reset();
                         sprint_fx.reset();
                         defeat_fx.reset(&game);
                         coin_fx.reset(&game);
@@ -5663,6 +5796,7 @@ async fn main() {
                     }
                     PendingTransition::ReturnToMap => {
                         pause_menu.close();
+                        select_taps.reset();
                         mode = ScreenMode::Overworld;
                         let wid = if loaded.worlds.contains_key(&overworld_state.world_id) {
                             overworld_state.world_id.clone()
@@ -5843,6 +5977,9 @@ async fn main() {
                             };
                             play_sfx(sound, music.muted, PLAYER_DEATH_SFX_VOLUME);
                         }
+                        if player_death_fx.is_done() {
+                            fade.start(PendingTransition::EnterLevel(level_id.clone()));
+                        }
                         if level_clear_fx.step(&game) {
                             music.stop();
                             let is_secret = game.state.won_exit.as_deref() == Some(EXIT_SECRET);
@@ -5865,6 +6002,11 @@ async fn main() {
                         if level_clear_fx.is_done() {
                             fade.start(PendingTransition::ReturnToMap);
                         }
+                    } else if !pause_menu.open
+                        && fade.is_fading_out()
+                        && game.state.status == Status::Dead
+                    {
+                        let _ = player_death_fx.step(&game);
                     }
                 }
             }
@@ -5941,15 +6083,7 @@ async fn main() {
                             draw_text(&title, tx, ty, 18.0, light);
                         }
                     }
-                    Status::Dead => {
-                        let b = if has_pad {
-                            "Ouch.  Start / R to retry"
-                        } else {
-                            "Ouch.  R retry  |  Esc map"
-                        };
-                        draw_hud_text(b, 26.0, 100.0, 18.0);
-                    }
-                    Status::Playing => {}
+                    Status::Dead | Status::Playing => {}
                 }
                 if pause_menu.open {
                     draw_pause_menu(&pause_menu, &game.level.name);
@@ -6299,6 +6433,17 @@ mod tests {
                 fx.hit_tumble.unwrap().y < start_y,
                 "hit tumble should hop upward after recoil freeze"
             );
+            assert!(
+                !fx.is_done(),
+                "enemy-hit death FX should still be playing right after the recoil hop"
+            );
+            for _ in 0..(PlayerDeathFx::HIT_RESTART_DELAY_TICKS - 16) {
+                assert_eq!(fx.step(&game), None);
+            }
+            assert!(
+                fx.is_done(),
+                "enemy-hit death FX should finish automatically to trigger level restart"
+            );
         }
 
         // 2. Falling into a pit triggers Pit SFX and bottom-edge plume without a hit tumble.
@@ -6322,6 +6467,19 @@ mod tests {
             assert!(!fx.hides_player(), "pit fall should not spawn a hit tumble");
             assert!(!fx.flashes.is_empty());
             assert!(!fx.particles.is_empty());
+            assert!(!fx.is_done());
+            for _ in 0..(PlayerDeathFx::PIT_RESTART_DELAY_TICKS - 1) {
+                assert_eq!(fx.step(&game), None);
+            }
+            assert!(
+                !fx.is_done(),
+                "pit death FX should finish right after the plume and SFX settle"
+            );
+            assert_eq!(fx.step(&game), None);
+            assert!(
+                fx.is_done(),
+                "pit death FX should finish automatically to trigger level restart"
+            );
         }
     }
 
@@ -6736,5 +6894,63 @@ mod tests {
         assert!(events.contains(&BowSfx::Hit), "saw {events:?}");
         assert!(events.contains(&BowSfx::Ready), "saw {events:?}");
         assert!(saw_particles);
+    }
+
+    #[test]
+    fn select_tap_tracker_restarts_once_and_returns_to_map_on_double_tap() {
+        let mut tracker = SelectTapTracker::new();
+
+        // First tap restarts immediately and opens the double-tap window.
+        assert_eq!(tracker.on_press(), SelectAction::RestartLevel);
+
+        // Second tap within the window returns to the world map and closes the window.
+        for _ in 0..10 {
+            tracker.tick();
+        }
+        assert_eq!(tracker.on_press(), SelectAction::ReturnToMap);
+
+        // A subsequent tap starts a fresh cycle.
+        assert_eq!(tracker.on_press(), SelectAction::RestartLevel);
+
+        // Letting the window expire resets back to RestartLevel on the next tap.
+        for _ in 0..SelectTapTracker::DOUBLE_TAP_WINDOW_TICKS {
+            tracker.tick();
+        }
+        assert_eq!(tracker.on_press(), SelectAction::RestartLevel);
+
+        // Explicit reset clears any armed window.
+        tracker.reset();
+        assert_eq!(tracker.on_press(), SelectAction::RestartLevel);
+    }
+
+    #[test]
+    fn fade_force_return_to_map_overrides_restart_and_reverses_fade_in() {
+        // 1. Overriding a pending EnterLevel fade switches cleanly to ReturnToMap.
+        let mut fade = FadeTransition::new();
+        fade.start(PendingTransition::EnterLevel("meadow-1".into()));
+        for _ in 0..5 {
+            assert!(fade.step().is_none());
+        }
+        assert!(fade.is_fading_out());
+        fade.force_return_to_map();
+        assert!(fade.is_returning_to_map());
+        let mut fired = None;
+        for _ in 0..fade.duration {
+            if let Some(t) = fade.step() {
+                fired = Some(t);
+                break;
+            }
+        }
+        assert!(matches!(fired, Some(PendingTransition::ReturnToMap)));
+
+        // 2. Reversing mid fade-in preserves current darkness instead of flashing to 0.
+        for _ in 0..4 {
+            assert!(fade.step().is_none());
+        }
+        let alpha_before = fade.alpha();
+        assert!(alpha_before > 0.5);
+        fade.force_return_to_map();
+        assert!(fade.alpha() >= alpha_before);
+        assert!(fade.is_fading_out());
     }
 }
