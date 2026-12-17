@@ -241,7 +241,7 @@ impl Art {
     }
 }
 
-const MUSIC_VOLUME: f32 = 0.6;
+const MUSIC_VOLUME: f32 = 0.36;
 const DEFEAT_SFX_VOLUME: f32 = 0.42;
 const RELEASE_SFX_VOLUME: f32 = 0.32;
 const PLAYER_DEATH_SFX_VOLUME: f32 = 0.48;
