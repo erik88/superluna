@@ -3649,8 +3649,10 @@ fn load_embedded() -> Loaded {
 }
 
 /// Desktop: read the live content directory so edits show up on F2.
+/// When `extra_level_file` is set (`--level-file`), also load that level (overriding any
+/// level with the same `id`) and return its parsed `id`.
 #[cfg(not(target_arch = "wasm32"))]
-fn load_from_disk() -> Result<Loaded, String> {
+fn load_from_disk(extra_level_file: Option<&str>) -> Result<(Loaded, Option<String>), String> {
     let dir = std::path::Path::new("content");
     let read = |p: std::path::PathBuf| {
         std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))
@@ -3675,23 +3677,32 @@ fn load_from_disk() -> Result<Loaded, String> {
     for p in read_dir_ext("levels", "ron")? {
         levels.push(read(p)?);
     }
+    let entities_ron = read(dir.join("entities.ron"))?;
+    let mut extra_id = None;
+    if let Some(extra_path) = extra_level_file {
+        let extra_ron = read(std::path::PathBuf::from(extra_path))?;
+        let parsed = Level::parse(&extra_ron, &entities_ron).map_err(|e| e.to_string())?;
+        extra_id = Some(parsed.id);
+        levels.push(extra_ron);
+    }
     let mut worlds = Vec::new();
     if dir.join("worlds").is_dir() {
         for p in read_dir_ext("worlds", "ron")? {
             worlds.push(read(p)?);
         }
     }
-    build(
+    let loaded = build(
         &read(dir.join("feel.ron"))?,
-        &read(dir.join("entities.ron"))?,
+        &entities_ron,
         &levels,
         &worlds,
         &scripts,
-    )
+    )?;
+    Ok((loaded, extra_id))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn load_from_disk() -> Result<Loaded, String> {
+fn load_from_disk(_extra_level_file: Option<&str>) -> Result<(Loaded, Option<String>), String> {
     Err("no file access on the web".into())
 }
 
@@ -5353,6 +5364,7 @@ impl SelectTapTracker {
 #[derive(Default)]
 struct CliOptions {
     start_level: Option<String>,
+    level_file: Option<String>,
     unlock_all: bool,
 }
 
@@ -5364,6 +5376,9 @@ fn parse_cli_options() -> CliOptions {
         match arg.as_str() {
             "--level" => {
                 opt.start_level = it.next();
+            }
+            "--level-file" => {
+                opt.level_file = it.next();
             }
             "--unlock-all" => {
                 opt.unlock_all = true;
@@ -5403,7 +5418,8 @@ fn play_sfx(sfx: Option<&Sound>, muted: bool, volume: f32) {
 #[macroquad::main(window_conf)]
 async fn main() {
     let cli = parse_cli_options();
-    let mut loaded = load_from_disk().unwrap_or_else(|_| load_embedded());
+    let (mut loaded, extra_level_id) =
+        load_from_disk(cli.level_file.as_deref()).unwrap_or_else(|_| (load_embedded(), None));
     let mut art = Art::load();
     let mut world_caches = build_world_caches(&loaded.worlds);
 
@@ -5429,7 +5445,8 @@ async fn main() {
         Game::new(level, l.feel.clone(), 0, &l.scripts)
     };
 
-    let (mut mode, initial_level_id) = if let Some(lvl_id) = cli.start_level
+    let requested_level = extra_level_id.or(cli.start_level);
+    let (mut mode, initial_level_id) = if let Some(lvl_id) = requested_level
         && loaded.levels.contains_key(&lvl_id)
     {
         (
@@ -5594,12 +5611,17 @@ async fn main() {
         }
 
         if is_key_pressed(KeyCode::F2) {
-            match load_from_disk() {
-                Ok(l) => {
+            match load_from_disk(cli.level_file.as_deref()) {
+                Ok((l, extra_id)) => {
                     loaded = l;
                     art = Art::load();
                     world_caches = build_world_caches(&loaded.worlds);
                     progress.seed_initial_reveals(&loaded.worlds);
+                    if let Some(new_id) = extra_id
+                        && matches!(mode, ScreenMode::Level { .. })
+                    {
+                        mode = ScreenMode::Level { level_id: new_id };
+                    }
                     match &mode {
                         ScreenMode::Overworld => {
                             let wid = if loaded.worlds.contains_key(&overworld_state.world_id) {

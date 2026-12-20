@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/script-api", "crates/core", "crates/script-rhai", "crates/headless", "crates/bot", "crates/frontend", "crates/web-check"]
+members = ["crates/script-api", "crates/core", "crates/script-rhai", "crates/headless", "crates/bot", "crates/frontend", "crates/editor", "crates/web-check"]
 default-members = ["crates/frontend"]
 
 [workspace.package]

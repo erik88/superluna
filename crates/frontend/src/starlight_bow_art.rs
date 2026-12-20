@@ -316,7 +316,7 @@ mod tests {
             let (w, h, bytes) = build_rgba(rows);
             assert_eq!((w, h), (ew, eh));
             assert_eq!(bytes.len(), (ew as usize) * (eh as usize) * 4);
-            for px in bytes.chunks_exact(4) {
+            for &px in bytes.as_chunks::<4>().0 {
                 assert_ne!(px, [0, 0, 0, 255], "pure black pixel forbidden");
             }
         }

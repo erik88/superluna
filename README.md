@@ -31,6 +31,7 @@ crates/
   headless/     `superluna-cli` for agents and CI: JSON-lines protocol, replays, text view
   bot/          `superluna-bot`: searches for a run that completes a level and writes its replay
   frontend/     playable game (macroquad), desktop + web, placeholder art
+  editor/       desktop level editor (`egui`/`eframe`) with live playtest launcher
   web-check/    replays every level inside WebAssembly to prove the web build matches desktop
 content/
   feel.ron           movement feel parameters
@@ -44,6 +45,7 @@ content/
 
 ```sh
 cargo run --release -p superluna-frontend         # desktop
+cargo run --release -p superluna-editor           # desktop level editor
 scripts/build-web.sh && python3 -m http.server -d web/dist 8080   # browser, then open localhost:8080
 ```
 

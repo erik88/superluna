@@ -12,7 +12,7 @@ pub use buttons::Buttons;
 pub use feel::Feel;
 pub use level::{
     BakedPath, CoinKind, CoinSpawn, EXIT_NORMAL, EXIT_SECRET, EntityDef, EntityPath, EntitySpawn,
-    FloorSurface, Level, ParseError, PathMode, ResolvedSpawn, SemiSolid, SemiSolidCell,
+    FloorSurface, Level, LevelFile, ParseError, PathMode, ResolvedSpawn, SemiSolid, SemiSolidCell,
     SemiSolidSlope, SlopeGrade, SlopeKind, SlopeRun, Tile,
 };
 pub use sim::{
