@@ -2,6 +2,7 @@
 
 use crate::CliOptions;
 use crate::DEFAULT_WORLD_ID;
+use crate::beat_art::BeatArt;
 use crate::font::PixelFont;
 use crate::moonwing_art::MoonwingArt;
 use crate::starlight_bow_art::StarlightBowArt;
@@ -135,6 +136,7 @@ pub(crate) struct Art {
     pub(crate) stone: Texture2D,
     pub(crate) bird: Texture2D,
     pub(crate) coins: Texture2D,
+    pub(crate) beat: BeatArt,
     pub(crate) moonwing: MoonwingArt,
     pub(crate) starlight_bow: StarlightBowArt,
     pub(crate) font: PixelFont,
@@ -203,6 +205,7 @@ impl Art {
             stone: load_texture_asset("sprites/stone.png", embedded::SPRITE_STONE),
             bird: load_texture_asset("sprites/bird.png", embedded::SPRITE_BIRD),
             coins: load_texture_asset("sprites/coins.png", embedded::SPRITE_COINS),
+            beat: BeatArt::build(),
             moonwing: MoonwingArt::build(),
             starlight_bow: StarlightBowArt::build(),
             font: PixelFont::new(),

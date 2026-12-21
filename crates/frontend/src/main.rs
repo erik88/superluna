@@ -7,6 +7,7 @@
 
 mod assets;
 mod audio;
+mod beat_art;
 mod font;
 mod fx;
 mod input;
@@ -900,6 +901,7 @@ async fn main() {
                 draw_world(
                     &game,
                     &art,
+                    music.beat_state(now),
                     &sprint_fx,
                     &defeat_fx,
                     &coin_fx,

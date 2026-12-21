@@ -753,8 +753,108 @@ pub(crate) fn prepare_audio_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>,
     }
 }
 
+/// Per-track rhythmic timing metadata for beat-synchronized world animations.
+///
+/// Future tracks opt into beat-synced visuals automatically by adding an entry
+/// to [`TRACK_BEAT_TABLE`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TrackBeatInfo {
+    /// Track filename matching `Level::music` / `WorldMap::music`.
+    pub(crate) track: &'static str,
+    /// Tempo in beats per minute (quarter-note pulse).
+    pub(crate) bpm: f64,
+    /// Number of beats per bar (e.g. `2` for 2/4 time, `4` for 4/4 time).
+    pub(crate) beats_per_bar: u32,
+    /// Seamless audio loop duration in seconds (`0.0` if non-looping).
+    pub(crate) loop_secs: f64,
+    /// Optional lead-in offset before beat 1 in seconds.
+    pub(crate) phase_offset_secs: f64,
+}
+
+/// Data-driven beat timing table for tracks with beat-synced visuals.
+pub(crate) const TRACK_BEAT_TABLE: &[TrackBeatInfo] = &[
+    // Meadow Trail - Tailwind: 2/4 time, 540 ms/beat (111.111... BPM),
+    // 32 bars = 64 beats = 34.56 s exact gapless loop with beat 1 at 0.0 s.
+    TrackBeatInfo {
+        track: "04-meadow-trail.ogg",
+        bpm: 60.0 / 0.54,
+        beats_per_bar: 2,
+        loop_secs: 34.56,
+        phase_offset_secs: 0.0,
+    },
+];
+
+/// Look up rhythmic beat metadata for `track`, if configured.
+pub(crate) fn track_beat_info(track: &str) -> Option<&'static TrackBeatInfo> {
+    TRACK_BEAT_TABLE.iter().find(|entry| entry.track == track)
+}
+
+/// Snapshot of the active music track's rhythmic phase for a rendered frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct BeatState {
+    /// True when a beat-mapped music track is actively playing.
+    pub(crate) active: bool,
+    /// Fractional progress within the current beat, in `[0.0, 1.0)`.
+    pub(crate) beat_phase: f32,
+    /// Zero-based beat index within the current loop.
+    pub(crate) beat_index: u32,
+    /// Zero-based beat index within the current bar (`0..beats_per_bar`).
+    pub(crate) bar_beat: u32,
+    /// Snappy ease-out bounce in `[0.0, 1.0]` peaking on every beat downbeat.
+    pub(crate) pulse: f32,
+    /// Stronger accent in `[0.0, 1.0]` peaking on beat 1 of each bar (`bar_beat == 0`).
+    pub(crate) bar_pulse: f32,
+    /// Smooth rhythmic alternating sway in `[-1.0, 1.0]`: `+1` on beat 1, `-1` on beat 2.
+    pub(crate) sway: f32,
+}
+
+impl TrackBeatInfo {
+    /// Evaluate the beat phase and rhythmic animation curves at `elapsed_secs` after track start.
+    pub(crate) fn beat_state_at(&self, elapsed_secs: f64) -> BeatState {
+        if self.bpm <= 0.0 || self.beats_per_bar == 0 || !elapsed_secs.is_finite() {
+            return BeatState::default();
+        }
+        let beat_secs = 60.0 / self.bpm;
+        let shifted = if self.loop_secs > 0.0 {
+            let loop_pos = elapsed_secs.rem_euclid(self.loop_secs);
+            (loop_pos - self.phase_offset_secs).rem_euclid(self.loop_secs)
+        } else {
+            (elapsed_secs - self.phase_offset_secs).max(0.0)
+        };
+        let total_beats = shifted / beat_secs;
+        let mut beat_index = total_beats.floor() as u32;
+        let mut beat_phase = (total_beats - total_beats.floor()) as f32;
+        if beat_phase >= 1.0 {
+            beat_phase = 0.0;
+            beat_index = beat_index.wrapping_add(1);
+        }
+        if self.loop_secs > 0.0 {
+            let loop_beats = (self.loop_secs / beat_secs).round() as u32;
+            if loop_beats > 0 {
+                beat_index %= loop_beats;
+            }
+        }
+        let bar_beat = beat_index % self.beats_per_bar;
+        let pulse = (1.0 - beat_phase).powi(3);
+        let bar_pulse = if bar_beat == 0 { pulse } else { 0.0 };
+        let two_beat_phase = ((beat_index % 2) as f32 + beat_phase) * 0.5;
+        let sway = (two_beat_phase * std::f32::consts::TAU).cos();
+        BeatState {
+            active: true,
+            beat_phase,
+            beat_index,
+            bar_beat,
+            pulse,
+            bar_pulse,
+            sway,
+        }
+    }
+}
+
 pub(crate) struct MusicPlayer {
     track: Option<String>,
+    beat_info: Option<&'static TrackBeatInfo>,
+    started_at: Option<f64>,
     sound: Option<Sound>,
     pub(crate) muted: bool,
 }
@@ -763,6 +863,8 @@ impl MusicPlayer {
     pub(crate) fn new() -> Self {
         Self {
             track: None,
+            beat_info: None,
+            started_at: None,
             sound: None,
             muted: false,
         }
@@ -780,6 +882,8 @@ impl MusicPlayer {
             stop_sound(&s);
         }
         self.track = None;
+        self.beat_info = None;
+        self.started_at = None;
         let Some(name) = track else {
             return Ok(());
         };
@@ -797,6 +901,8 @@ impl MusicPlayer {
             },
         );
         self.track = Some(name.to_string());
+        self.beat_info = track_beat_info(name);
+        self.started_at = Some(macroquad::time::get_time());
         self.sound = Some(sound);
         Ok(())
     }
@@ -806,6 +912,19 @@ impl MusicPlayer {
             stop_sound(&s);
         }
         self.track = None;
+        self.beat_info = None;
+        self.started_at = None;
+    }
+
+    /// Return the rhythmic beat state at wall-clock time `now_secs` (from `get_time()`).
+    ///
+    /// Stays running when muted (since audio continues at volume `0.0`), and returns an
+    /// inactive neutral [`BeatState`] when stopped or playing a track without beat metadata.
+    pub(crate) fn beat_state(&self, now_secs: f64) -> BeatState {
+        let (Some(info), Some(started_at)) = (self.beat_info, self.started_at) else {
+            return BeatState::default();
+        };
+        info.beat_state_at((now_secs - started_at).max(0.0))
     }
 
     pub(crate) fn toggle_mute(&mut self) -> bool {
@@ -827,5 +946,142 @@ pub(crate) fn play_sfx(sfx: Option<&Sound>, muted: bool, volume: f32) {
                 volume,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meadow_trail_metadata_and_beat_progression() {
+        let info = track_beat_info("04-meadow-trail.ogg").expect("meadow trail has beat info");
+        assert_eq!(info.beats_per_bar, 2);
+        assert!((info.bpm - 111.111_111_111).abs() < 1e-4);
+        assert!((info.loop_secs - 34.56).abs() < 1e-9);
+        assert_eq!(info.phase_offset_secs, 0.0);
+
+        // Beat 1 (bar 0, beat 0) downbeat at t = 0.0 s.
+        let b0 = info.beat_state_at(0.0);
+        assert!(b0.active);
+        assert_eq!(b0.beat_index, 0);
+        assert_eq!(b0.bar_beat, 0);
+        assert!(b0.beat_phase.abs() < 1e-5);
+        assert!((b0.pulse - 1.0).abs() < 1e-5);
+        assert!((b0.bar_pulse - 1.0).abs() < 1e-5);
+        assert!((b0.sway - 1.0).abs() < 1e-5);
+
+        // Midpoint of beat 1 at t = 0.27 s.
+        let mid = info.beat_state_at(0.27);
+        assert_eq!(mid.beat_index, 0);
+        assert_eq!(mid.bar_beat, 0);
+        assert!((mid.beat_phase - 0.5).abs() < 1e-4);
+        assert!((mid.pulse - 0.125).abs() < 1e-4);
+        assert!(mid.sway.abs() < 1e-4);
+
+        // Beat 2 (bar 0, beat 1) downbeat at t = 0.54 s.
+        let b1 = info.beat_state_at(0.54);
+        assert_eq!(b1.beat_index, 1);
+        assert_eq!(b1.bar_beat, 1);
+        assert!(b1.beat_phase.abs() < 1e-5);
+        assert!((b1.pulse - 1.0).abs() < 1e-5);
+        assert_eq!(b1.bar_pulse, 0.0);
+        assert!((b1.sway - (-1.0)).abs() < 1e-5);
+
+        // Bar 1 beat 1 at t = 1.08 s.
+        let b2 = info.beat_state_at(1.08);
+        assert_eq!(b2.beat_index, 2);
+        assert_eq!(b2.bar_beat, 0);
+        assert!((b2.bar_pulse - 1.0).abs() < 1e-5);
+        assert!((b2.sway - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn beat_clock_wraps_cleanly_across_multiple_loops() {
+        let info = track_beat_info("04-meadow-trail.ogg").unwrap();
+
+        // Exact loop seam at 1x and 5x loop duration lands cleanly back on beat 0.
+        for loops in [1.0, 2.0, 5.0] {
+            let seam = info.beat_state_at(info.loop_secs * loops);
+            assert!(seam.active);
+            assert_eq!(seam.beat_index, 0);
+            assert_eq!(seam.bar_beat, 0);
+            assert!(seam.beat_phase < 1e-4);
+            assert!((seam.sway - 1.0).abs() < 1e-4);
+        }
+
+        // Just before the seam wraps safely without producing beat_phase >= 1.0 or out-of-range beat_index.
+        let near_end = info.beat_state_at(info.loop_secs - 1e-9);
+        assert!(near_end.active);
+        assert!(near_end.beat_phase >= 0.0 && near_end.beat_phase < 1.0);
+        assert!(near_end.beat_index < 64);
+
+        // Mid-loop offset after several loops matches first loop.
+        let first = info.beat_state_at(12.96 + 0.18);
+        let later = info.beat_state_at(info.loop_secs * 3.0 + 12.96 + 0.18);
+        assert_eq!(first.beat_index, later.beat_index);
+        assert_eq!(first.bar_beat, later.bar_beat);
+        assert!((first.beat_phase - later.beat_phase).abs() < 1e-4);
+        assert!((first.sway - later.sway).abs() < 1e-4);
+    }
+
+    #[test]
+    fn phase_offset_aligns_beat_one_and_wraps_lead_in() {
+        let offset_track = TrackBeatInfo {
+            track: "test-offset.ogg",
+            bpm: 120.0,
+            beats_per_bar: 4,
+            loop_secs: 8.0,
+            phase_offset_secs: 0.25,
+        };
+
+        // Beat 0 begins right at phase_offset_secs = 0.25 s.
+        let at_start = offset_track.beat_state_at(0.25);
+        assert!(at_start.active);
+        assert_eq!(at_start.beat_index, 0);
+        assert_eq!(at_start.bar_beat, 0);
+        assert!(at_start.beat_phase.abs() < 1e-5);
+
+        // One beat later (0.5 s at 120 BPM) -> beat 1 at t = 0.75 s.
+        let beat_1 = offset_track.beat_state_at(0.75);
+        assert_eq!(beat_1.beat_index, 1);
+        assert_eq!(beat_1.bar_beat, 1);
+        assert!(beat_1.beat_phase.abs() < 1e-5);
+
+        // During the 0.25 s lead-in (t = 0.0 s), wrapped smoothly to the final half-beat of the loop.
+        let lead_in = offset_track.beat_state_at(0.0);
+        assert!(lead_in.active);
+        assert_eq!(lead_in.beat_index, 15);
+        assert_eq!(lead_in.bar_beat, 3);
+        assert!((lead_in.beat_phase - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn unknown_tracks_and_stopped_player_return_inactive_neutral() {
+        assert!(track_beat_info("01-sunny-meadow.mp3").is_none());
+        assert!(track_beat_info("unknown.ogg").is_none());
+
+        let mut player = MusicPlayer::new();
+        assert_eq!(player.beat_state(10.0), BeatState::default());
+        assert!(!player.beat_state(10.0).active);
+
+        // Simulate an active mapped track and verify mute preserves clock while stop resets it.
+        player.track = Some("04-meadow-trail.ogg".into());
+        player.beat_info = track_beat_info("04-meadow-trail.ogg");
+        player.started_at = Some(5.0);
+        let playing = player.beat_state(5.54);
+        assert!(playing.active);
+        assert_eq!(playing.beat_index, 1);
+        assert_eq!(playing.bar_beat, 1);
+
+        player.toggle_mute();
+        assert!(player.muted);
+        let while_muted = player.beat_state(6.08);
+        assert!(while_muted.active);
+        assert_eq!(while_muted.beat_index, 2);
+        assert_eq!(while_muted.bar_beat, 0);
+
+        player.stop();
+        assert_eq!(player.beat_state(6.62), BeatState::default());
     }
 }

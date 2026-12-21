@@ -1,6 +1,8 @@
 //! Level world, terrain, parallax background, entity, player, and HUD rendering.
 
 use crate::assets::{Art, ThemeArt};
+use crate::audio::{BeatState, track_beat_info};
+use crate::beat_art::meadow_ground_deco_at;
 use crate::font::PixelFont;
 use crate::fx::{
     BouncerFx, CoinFx, DefeatFx, LevelClearFx, MoonwingFx, PlayerDeathFx, SprintFx, StarlightBowFx,
@@ -319,7 +321,7 @@ fn plot_pixel_line(x0: i32, y0: i32, x1: i32, y1: i32, mut plot: impl FnMut(i32,
 }
 
 /// Draw subtle 16-bit pixel-art rails/tracks (without harsh dark contours) for any path with `track: true`.
-fn draw_twilight_twinkles(scroll_x: i32, frame: u64) {
+fn draw_twilight_twinkles(scroll_x: i32, frame: u64, beat: BeatState) {
     // Subtle animated starlight twinkles aligned to the 256px twilight sky wrap.
     const TWINKLES: [(i32, i32, u64, bool); 8] = [
         (36, 18, 0, true),
@@ -331,14 +333,17 @@ fn draw_twilight_twinkles(scroll_x: i32, frame: u64) {
         (18, 56, 72, false),
         (222, 12, 12, false),
     ];
-    for &(sx, sy, phase, warm) in &TWINKLES {
+    for (idx, &(sx, sy, phase, warm)) in TWINKLES.iter().enumerate() {
+        let beat_hit = beat.active
+            && (idx as u32).is_multiple_of(2) == beat.bar_beat.is_multiple_of(2)
+            && beat.pulse > 0.35;
         let cycle = (frame + phase) % 96;
-        if cycle >= 28 {
+        if !beat_hit && cycle >= 28 {
             continue;
         }
         let x = (sx - scroll_x).rem_euclid(SCREEN_W) as f32;
         let y = sy as f32;
-        let bright = (8..20).contains(&cycle);
+        let bright = beat_hit || (8..20).contains(&cycle);
         let core = if warm {
             Color::new(1.0, 0.98, 0.84, if bright { 0.92 } else { 0.55 })
         } else {
@@ -1090,6 +1095,7 @@ fn draw_carry_grip_paw(x: f32, feet_y: f32, facing_left: bool) {
 pub(crate) fn draw_world(
     game: &Game,
     art: &Art,
+    beat: BeatState,
     sprint_fx: &SprintFx,
     defeat_fx: &DefeatFx,
     coin_fx: &CoinFx,
@@ -1102,14 +1108,30 @@ pub(crate) fn draw_world(
     let s = &game.state;
     let (cx, cy) = (s.cam_x.div_euclid(SUB), s.cam_y.div_euclid(SUB));
     let theme = art.theme(game.level.theme);
+    let meadow_beat_props = game.level.theme == WorldTheme::Meadow
+        && (beat.active
+            || game
+                .level
+                .music
+                .as_deref()
+                .is_some_and(|t| track_beat_info(t).is_some()));
 
     // Layered sky and parallax storybook hills matched to the level's world theme.
     draw_parallax_layer(&theme.sky, cx / 20, 0.0);
+    if meadow_beat_props {
+        art.beat.draw_sky_props(cx / 16, beat);
+    }
     if game.level.theme == WorldTheme::Twilight {
-        draw_twilight_twinkles(cx / 20, s.frame);
+        draw_twilight_twinkles(cx / 20, s.frame, beat);
     }
     draw_parallax_layer(&theme.hills_far, (cx * 3) / 20, 88.0);
+    if meadow_beat_props {
+        art.beat.draw_far_hill_props((cx * 3) / 20, beat);
+    }
     draw_parallax_layer(&theme.hills_near, (cx * 7) / 20, 116.0);
+    if meadow_beat_props {
+        art.beat.draw_near_hill_props((cx * 7) / 20, beat);
+    }
 
     let (c0, r0) = (cx.div_euclid(TILE_PX), cy.div_euclid(TILE_PX));
     draw_semisolids(game, theme, cx, cy, c0, r0);
@@ -1141,7 +1163,11 @@ pub(crate) fn draw_world(
                         };
                         draw_tile(theme, tx, 0, x, y);
                         // Sprinkle grass tufts & wildflowers on open turf.
-                        if game.level.tile(c, r - 1) == Tile::Empty
+                        if meadow_beat_props {
+                            if let Some(kind) = meadow_ground_deco_at(game, c, r) {
+                                art.beat.draw_ground_deco(kind, x, y, beat);
+                            }
+                        } else if game.level.tile(c, r - 1) == Tile::Empty
                             && (c * 5 + r * 3).rem_euclid(3) == 0
                         {
                             let deco = 5 + (c * 7 + r).rem_euclid(3);
