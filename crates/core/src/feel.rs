@@ -104,7 +104,7 @@ pub struct Feel {
     /// Air-braking deceleration when reversing direction during a glide, sub-pixels per frame^2.
     #[serde(default = "default_glide_brake_decel")]
     pub glide_brake_decel: i32,
-    /// Gentle coasting drag when D-pad is neutral while holding Run in a glide, sub-pixels per frame^2.
+    /// Gentle coasting drag when D-pad is neutral while holding Jump+Run in a glide, sub-pixels per frame^2.
     #[serde(default = "default_glide_neutral_decel")]
     pub glide_neutral_decel: i32,
     /// Target descent speed at vx = 0 during a Moonwing glide, sub-pixels per frame.

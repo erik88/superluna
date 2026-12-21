@@ -22,7 +22,7 @@ pub enum Status {
 pub enum Powerup {
     #[default]
     None,
-    /// Moonwing Cloak: Jump-hold slow-fall, Run+L/R progressive horizontal gliding, and 1-hit buffer.
+    /// Moonwing Cloak: Jump-hold slow-fall, Jump+Run+L/R progressive horizontal gliding, and 1-hit buffer.
     Moonwing,
     /// Starlight Bow: tap Run to fire a straight-shooting Starlight Arrow (1s cooldown) + 1-hit buffer.
     StarlightBow,
@@ -127,8 +127,9 @@ pub struct Player {
     /// Whether the player is currently upright slow-falling (Jump held while falling with Moonwing).
     #[serde(default, skip_serializing_if = "is_false")]
     pub slow_falling: bool,
-    /// True once Run has been released while airborne with Moonwing, allowing immediate midair
-    /// glide initiation even while rising (whereas a continuous running jump arcs upright to apex).
+    /// True once Run or Jump has been released while airborne with Moonwing, allowing immediate
+    /// midair glide initiation even while rising (whereas a continuous running jump arcs upright
+    /// to apex).
     #[serde(default, skip_serializing_if = "is_false")]
     pub air_run_released: bool,
     /// Remaining invulnerability frames after losing a powerup to enemy damage.
@@ -1276,6 +1277,7 @@ impl Game {
         let p = &mut self.state.player;
         let dir = b.dir_x();
         let running = b.has(Buttons::RUN);
+        let jump_held = b.has(Buttons::JUMP);
         p.invuln = p.invuln.saturating_sub(1);
 
         // Crouch and slope-slide state transitions on the ground, keeping the player's feet anchored.
@@ -1338,10 +1340,10 @@ impl Game {
         } else {
             // Moonwing Cloak airborne glide state transitions.
             let has_moonwing = p.powerup == Powerup::Moonwing;
-            if has_moonwing && !running {
+            if has_moonwing && (!running || !jump_held) {
                 p.air_run_released = true;
             }
-            let can_glide_now = has_moonwing && p.carrying.is_none() && running;
+            let can_glide_now = has_moonwing && p.carrying.is_none() && running && jump_held;
             if p.gliding {
                 if !can_glide_now {
                     p.gliding = false;
@@ -1509,7 +1511,7 @@ impl Game {
             // Moonwing Cloak horizontal glide (Progressive Lift):
             // builds successively faster in the steered direction; reversing direction brakes
             // smoothly in an air-brake stance until crossing zero and turning around; neutral
-            // input while holding Run coasts with light drag.
+            // input while holding Jump+Run coasts with light drag.
             let abs_vx = p.vx.abs();
             if dir != 0 && p.vx * dir < 0 {
                 p.glide_braking = true;
@@ -1558,10 +1560,18 @@ impl Game {
         }
         if p.buffer > 0 && (p.on_ground || p.coyote > 0) {
             if p.sliding || p.gliding {
+                let jump_can_stand = !box_hits_solid_any(
+                    &self.level,
+                    &solids,
+                    p.x,
+                    p.y - dh,
+                    f.player_w * SUB,
+                    f.player_h * SUB,
+                );
                 p.sliding = false;
                 p.gliding = false;
                 p.glide_braking = false;
-                if can_stand {
+                if jump_can_stand {
                     p.y -= dh;
                 } else {
                     p.crouching = true;
@@ -1575,10 +1585,11 @@ impl Game {
             p.ground_slope = None;
             p.riding_platform = None;
             p.slow_falling = false;
+            p.air_run_released = false;
         }
 
         // Gravity, Moonwing glide lift, or Moonwing slow-fall.
-        let held = b.has(Buttons::JUMP);
+        let held = jump_held;
         if p.gliding {
             let speed = p.vx.abs().min(f.glide_max);
             let mut target_vy = f.glide_fall_slow

@@ -1666,8 +1666,8 @@ mod tests {
 
         let mut events = Vec::new();
         let mut saw_particles = false;
-        // Walk right to grab Moonwing Cloak and step off the cliff.
-        for _ in 0..75 {
+        // Walk right to grab Moonwing Cloak and step off the cliff (past coyote time).
+        for _ in 0..100 {
             game.step(Buttons::RIGHT, &loaded.scripts);
             if let Some(sfx) = fx.step(&game) {
                 events.push(sfx);
@@ -1675,13 +1675,16 @@ mod tests {
             if !fx.particles.is_empty() {
                 saw_particles = true;
             }
-            if !game.state.player.on_ground && game.state.player.powerup == Powerup::Moonwing {
+            if !game.state.player.on_ground
+                && game.state.player.coyote == 0
+                && game.state.player.powerup == Powerup::Moonwing
+            {
                 break;
             }
         }
         // Glide right, then brake left.
-        let glide_r = Buttons::RUN.with(Buttons::RIGHT);
-        let glide_l = Buttons::RUN.with(Buttons::LEFT);
+        let glide_r = Buttons::JUMP.with(Buttons::RUN).with(Buttons::RIGHT);
+        let glide_l = Buttons::JUMP.with(Buttons::RUN).with(Buttons::LEFT);
         for _ in 0..25 {
             game.step(glide_r, &loaded.scripts);
             if let Some(sfx) = fx.step(&game) {

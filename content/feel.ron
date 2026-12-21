@@ -66,7 +66,7 @@
     glide_accel_min: 10,          // gentle initial buildup
     glide_accel_max: 24,          // accelerates successively faster as airspeed builds
     glide_brake_decel: 24,        // ~0.64s smooth air-brake from top speed to turnaround
-    glide_neutral_decel: 7,       // light drag when coasting with neutral D-pad + Run held
+    glide_neutral_decel: 7,       // light drag when coasting with neutral D-pad + Jump+Run held
     glide_fall_slow: 340,         // 1.33 px/frame descent at low horizontal speed
     glide_fall_fast: 115,         // 0.45 px/frame flat glide at top horizontal speed
     glide_vy_down_accel: 20,
