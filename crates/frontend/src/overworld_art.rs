@@ -1079,7 +1079,7 @@ pub fn sample_smooth_spline(pts: &[(i32, i32)], min_steps_per_seg: usize) -> Vec
     out
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 rhai.workspace = true
 superluna-script-api.workspace = true
+superluna-workspace-hack = { version = "0.1", path = "../workspace-hack" }

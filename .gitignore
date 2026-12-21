@@ -1,4 +1,4 @@
 /target
-/web/dist
+/music-prototypes/soundfonts/
 *.local.*
 .DS_Store

@@ -30,9 +30,9 @@ crates/
   script-rhai/  Rhai scripting backend (integers only, sandboxed)
   headless/     `superluna-cli` for agents and CI: JSON-lines protocol, replays, text view
   bot/          `superluna-bot`: searches for a run that completes a level and writes its replay
-  frontend/     playable game (macroquad), desktop + web, placeholder art
+  frontend/     playable desktop game (macroquad)
   editor/       desktop level editor (`egui`/`eframe`) with live playtest launcher
-  web-check/    replays every level inside WebAssembly to prove the web build matches desktop
+  workspace-hack/  shared dependency feature unification (`cargo-hakari`)
 content/
   feel.ron           movement feel parameters
   feel_targets.ron   what the feel must measure as (checked by `cargo test`)
@@ -44,13 +44,12 @@ content/
 ## Play
 
 ```sh
-cargo run --release -p superluna-frontend         # desktop
+cargo run --release -p superluna-frontend         # desktop game
 cargo run --release -p superluna-editor           # desktop level editor
-scripts/build-web.sh && python3 -m http.server -d web/dist 8080   # browser, then open localhost:8080
 ```
 
 Controls: arrows or A/D move, Z / Space / K jump, X / Shift / J run, R restart.
-On desktop: F2 reloads `content/` (edit `feel.ron` and press F2 to feel the change), and F5 saves
+F2 reloads `content/` (edit `feel.ron` and press F2 to feel the change), and F5 saves
 your inputs to `meadow-1.local.inputs`.
 
 ## For agents
@@ -83,6 +82,20 @@ a checked replay, `superluna-cli measure SCENARIO [INPUTS]` emits per-frame kine
 3. `scripts/ci.sh` must pass. Every level ships with a replay that completes it. Any change to
    physics, scripts or the level that breaks a replay fails CI, as does any script error.
 
+## Music authoring
+
+Composing MIDI tracks in **LMMS** (`flatpak install flathub io.lmms.LMMS`) uses open-licensed
+SoundFonts stored locally in `music-prototypes/soundfonts/` (gitignored):
+
+- **GeneralUser GS** (permissive license): download `GeneralUser-GS.sf2` and `documentation/LICENSE.txt`
+  from https://github.com/mrbumpy409/GeneralUser-GS (or https://www.schristiancollins.com/generaluser)
+  into `music-prototypes/soundfonts/`.
+- **FluidR3 GM** (MIT): installed on Fedora via `fluid-soundfont-gm` at `/usr/share/soundfonts/FluidR3_GM.sf2`.
+- **microGM** (WTFPL, ~2 MB compact retro bank): download `microgm-opt.sf2` from
+  https://musical-artifacts.com/artifacts/2529 into `music-prototypes/soundfonts/`.
+
+Only use open-licensed or original samples — never SoundFonts ripped from commercial ROMs.
+
 ## Scripting
 
 Entity scripts are Rhai, with handlers `on_spawn(e)`, `on_tick(e)` and `on_event(e, name)`. See
@@ -92,8 +105,7 @@ what makes save states, replays and future script languages (WASM via `wasmi`) p
 
 ## Checks
 
-`scripts/ci.sh` runs formatting, lints, unit and feel tests, the browser builds, replay checks on
-desktop, and the same replays under WebAssembly, which must produce identical state hashes.
+`scripts/ci.sh` runs formatting, lints, unit and feel tests, and replay checks.
 
 ## License
 

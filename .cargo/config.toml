@@ -1,5 +1,6 @@
-# quad-snd 0.2.8 declares its WebAudio JS hooks as bare `extern "C"` without
-# `#[link(wasm_import_module = "env")]`; tell rust-lld to import them from "env"
-# where `web/mq_js_bundle.js` registers `macroquad_audio`.
-[target.wasm32-unknown-unknown]
-rustflags = ["-C", "link-arg=--import-undefined"]
+# Every checkout of this repo (the main one and each git worktree) builds in
+# one shared build directory, so crates.io dependencies are compiled once for
+# all of them. Each checkout keeps its own `target/` for final binaries. Only
+# workspace crates are compiled per checkout: their build hashes include their path.
+[build]
+build-dir = "{cargo-cache-home}/build/superluna"

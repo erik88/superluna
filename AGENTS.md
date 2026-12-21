@@ -15,19 +15,15 @@ Read `README.md` first. It covers the layout, commands and the originality rules
 ## Working rules
 - The simulation (`crates/core`) must stay deterministic: integers only, no clock, no IO, no
   unordered iteration that affects state.
-- **Skip `--profile web` (LTO WebAssembly) builds during normal iteration.** Reserve `--profile web`
-  and the WebAssembly steps of `scripts/ci.sh` for releases or explicit web checks. For day-to-day
-  changes, verify with native desktop commands (`cargo fmt --all --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and
-  `cargo run --release -p superluna-headless --bin superluna-cli -- check` when simulation or
-  content changes).
+- Verify changes with `scripts/ci.sh` (or during inner-loop iteration, scope commands with
+  `-p superluna-core -p superluna-frontend` before running the full `--workspace` checks).
 - `cargo run` defaults to `crates/frontend` (`default-members`), so pass `--workspace` when testing
   or linting all crates.
 - Every level ships with a replay that completes it. After changing physics, scripts or levels,
   regenerate with `cargo run --release -p superluna-bot -- <level> --write`, then verify replays
-  (and run full `scripts/ci.sh` before a release).
-- `scripts/doctor.sh` reports what this machine can do (build, play, web, push) and how to fix
-  what's missing. Run `scripts/doctor.sh build web` before `scripts/ci.sh` on a new machine.
+  with `scripts/ci.sh`.
+- `scripts/doctor.sh` reports what this machine can do (build, play, push) and how to fix what's
+  missing. Run `scripts/doctor.sh build` before `scripts/ci.sh` on a new machine.
 - Script errors fail checks (`superluna-cli check` / `scripts/ci.sh`). Scripts read top-level
   constants as `global::NAME`.
 - **Always commit and push** completed changes when finishing a task (after verifying checks). The
@@ -36,6 +32,26 @@ Read `README.md` first. It covers the layout, commands and the originality rules
   never only in local/session memory, so they automatically carry over across devices.
 - Keep verification local (`scripts/ci.sh` / native cargo commands); do not add GitHub Actions
   CI/CD workflows.
+
+## Parallel sessions
+
+Several sessions may work on this repo at once. Each session should work in its own git worktree so
+no one builds against another session's half-made edits:
+
+- Work on a local branch in a dedicated worktree (e.g. `git worktree add`). Don't push feature
+  branches or open PRs: commit only the files you changed, then
+  `git fetch origin && git rebase origin/main && git push origin HEAD:main`.
+- All checkouts share one Cargo build directory (`.cargo/config.toml` ->
+  `{cargo-cache-home}/build/superluna`), so crates.io dependencies compile once across every
+  worktree. Don't override `CARGO_TARGET_DIR` or pass `--target-dir`. Builds from different sessions
+  wait briefly for Cargo's build lock; that is expected.
+- Dependency features are unified by `crates/workspace-hack` (`cargo-hakari`), so `-p <crate>`,
+  `--workspace`, builds, and tests all reuse the same compiled dependencies. After changing any
+  crate's dependencies, run `cargo hakari generate && cargo hakari manage-deps` (install with
+  `cargo install cargo-hakari --locked`); `cargo hakari verify` checks it.
+- Keep physics/replay changes (`crates/core/src/sim.rs`, `content/levels/*.replay`) serialized so
+  sessions don't conflict on replay files or saturate CPU running `superluna-bot` concurrently.
+- When done, remove the worktree (`git worktree remove`) and its local branch.
 
 ## Art direction
 - Aim for a warm, classic 16-bit SNES storybook pixel-art style.

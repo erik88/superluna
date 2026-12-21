@@ -1,0 +1,831 @@
+//! Procedural 16-bit SFX synthesis, MP3/OGG/WAV music loading, and playback.
+
+use crate::assets::embedded;
+use macroquad::audio::{
+    PlaySoundParams, Sound, load_sound_from_bytes, play_sound, set_sound_volume, stop_sound,
+};
+
+pub(crate) const MUSIC_VOLUME: f32 = 0.36;
+pub(crate) const DEFEAT_SFX_VOLUME: f32 = 0.42;
+pub(crate) const RELEASE_SFX_VOLUME: f32 = 0.32;
+pub(crate) const PLAYER_DEATH_SFX_VOLUME: f32 = 0.48;
+pub(crate) const GOAL_BELL_SFX_VOLUME: f32 = 0.56;
+pub(crate) const COIN_SFX_VOLUME: f32 = 0.34;
+pub(crate) const MOON_COIN_SFX_VOLUME: f32 = 0.48;
+pub(crate) const PLATFORM_SFX_VOLUME: f32 = 0.34;
+pub(crate) const BOUNCER_SFX_VOLUME: f32 = 0.42;
+
+/// Ascending major-pentatonic frequencies (Hz) for consecutive rolling-shell combo kills.
+pub(crate) const KNOCK_COMBO_FREQS: [f32; 8] = [
+    523.25,  // C5
+    587.33,  // D5
+    659.25,  // E5
+    783.99,  // G5
+    880.00,  // A5
+    1046.50, // C6
+    1174.66, // D6
+    1318.51, // E6
+];
+
+pub(crate) fn pcm_to_wav(sample_rate: u32, pcm: &[i16]) -> Vec<u8> {
+    let data_bytes = (pcm.len() * 2) as u32;
+    let byte_rate = sample_rate * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in pcm {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    wav
+}
+
+/// Synthesize a snappy, rubbery 16-bit boing SFX for bouncers (with an extra reveal chime when `reveal` is true).
+pub(crate) fn synthesize_bouncer_sfx_wav(reveal: bool) -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    let duration = if reveal { 0.22 } else { 0.17 };
+    let num_samples = (SAMPLE_RATE as f32 * duration) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+    let mut chime_phase = 0.0f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / duration;
+        // Upward elastic pitch bend with lively rubber wobble.
+        let wobble = (t * 42.0 * std::f32::consts::TAU).sin() * 48.0 * (1.0 - u);
+        let base_freq = 220.0 + 460.0 * (1.0 - (-t * 24.0).exp()) + wobble;
+        phase += std::f32::consts::TAU * base_freq / SAMPLE_RATE as f32;
+        let attack = (t / 0.003).min(1.0);
+        let env = attack * (1.0 - u).powf(1.5);
+        let boing = (phase.sin() * 0.72 + (phase * 2.0).sin() * 0.22 + (phase * 3.0).sin() * 0.06)
+            * env
+            * 0.65;
+        let reveal_chime = if reveal {
+            let cf = if t < 0.06 { 880.0 } else { 1174.66 };
+            chime_phase += std::f32::consts::TAU * cf / SAMPLE_RATE as f32;
+            let cenv = (t / 0.004).min(1.0) * (-t * 14.0).exp();
+            chime_phase.sin() * cenv * 0.34
+        } else {
+            0.0
+        };
+        let sample = (boing + reveal_chime).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+pub(crate) const MOONWING_SFX_VOLUME: f32 = 0.44;
+
+/// Synthesize a shimmering celestial arpeggio when picking up the Moonwing Cloak.
+pub(crate) fn synthesize_moonwing_pickup_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.34;
+    const NOTES: [f32; 4] = [523.25, 659.25, 783.99, 1046.50];
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let idx = ((t / 0.068) as usize).min(NOTES.len() - 1);
+        let note_t = t - idx as f32 * 0.068;
+        let freq = NOTES[idx];
+        let env =
+            (note_t / 0.005).min(1.0) * (-note_t * 14.0).exp() * (1.0 - t / DURATION_SECS).max(0.0);
+        let s = (2.0 * std::f32::consts::PI * freq * t).sin() * 0.62
+            + (2.0 * std::f32::consts::PI * freq * 2.0 * t).sin() * 0.28
+            + (2.0 * std::f32::consts::PI * freq * 3.0 * t).sin() * 0.10;
+        pcm.push(((s * env * 0.85).clamp(-1.0, 1.0) * 28_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a soft airy cloak-unfurl whoosh when entering a horizontal Moonwing glide.
+pub(crate) fn synthesize_moonwing_glide_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.16;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0_f32;
+    let mut lp = 0.0_f32;
+    let mut rng: u32 = 0x4D4F_4F4E;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        let env = (t / 0.012).min(1.0) * (1.0 - u).powf(1.5);
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = ((rng >> 16) as f32 / 32768.0) - 1.0;
+        lp += (noise - lp) * (0.14 + 0.18 * (1.0 - u));
+        let freq = 220.0 + 360.0 * u;
+        phase += 2.0 * std::f32::consts::PI * freq / SAMPLE_RATE as f32;
+        let sample = (lp * 0.65 + phase.sin() * 0.30) * env * 0.72;
+        pcm.push((sample.clamp(-1.0, 1.0) * 28_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a crisp cloth-flare / wind-brake swoop when reversing direction mid-glide.
+pub(crate) fn synthesize_moonwing_brake_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.14;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0_f32;
+    let mut lp = 0.0_f32;
+    let mut rng: u32 = 0x4252_414B;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        let env = (t / 0.008).min(1.0) * (1.0 - u).powf(1.3);
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = ((rng >> 16) as f32 / 32768.0) - 1.0;
+        lp += (noise - lp) * 0.24;
+        let freq = 480.0 - 200.0 * u;
+        phase += 2.0 * std::f32::consts::PI * freq / SAMPLE_RATE as f32;
+        let sample = (lp * 0.72 + phase.sin() * 0.25) * env * 0.70;
+        pcm.push((sample.clamp(-1.0, 1.0) * 28_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a warm descending shimmer when the Moonwing Cloak absorbs an enemy hit.
+pub(crate) fn synthesize_moonwing_loss_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.28;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0_f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        let env = (t / 0.006).min(1.0) * (1.0 - u).powf(1.2);
+        let freq = 520.0 * (1.0 - 0.62 * u);
+        phase += 2.0 * std::f32::consts::PI * freq / SAMPLE_RATE as f32;
+        let sample = (phase.sin() * 0.65 + (phase * 1.5).sin() * 0.25) * env * 0.80;
+        pcm.push((sample.clamp(-1.0, 1.0) * 28_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+pub(crate) const BOW_SFX_VOLUME: f32 = 0.44;
+
+/// Synthesize a crisp woodland-celestial harp arpeggio when picking up the Starlight Bow.
+pub(crate) fn synthesize_bow_pickup_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.34;
+    const NOTES: [f32; 4] = [440.0, 554.37, 659.25, 880.0];
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let idx = ((t / 0.068) as usize).min(NOTES.len() - 1);
+        let note_t = t - idx as f32 * 0.068;
+        let freq = NOTES[idx];
+        let env =
+            (note_t / 0.004).min(1.0) * (-note_t * 13.0).exp() * (1.0 - t / DURATION_SECS).max(0.0);
+        let s = (std::f32::consts::TAU * freq * t).sin() * 0.58
+            + (std::f32::consts::TAU * freq * 2.0 * t).sin() * 0.28
+            + (std::f32::consts::TAU * freq * 3.0 * t).sin() * 0.14;
+        pcm.push(((s * env * 0.85).clamp(-1.0, 1.0) * 28_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a taut bowstring twang paired with a bright starlight zing when firing an arrow.
+pub(crate) fn synthesize_bow_shoot_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.16;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut twang_phase = 0.0_f32;
+    let mut zing_phase = 0.0_f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        // Plucky low-mid bowstring release dropping gently in pitch.
+        let twang_freq = 280.0 * (-t * 10.0).exp() + 145.0;
+        twang_phase += std::f32::consts::TAU * twang_freq / SAMPLE_RATE as f32;
+        let twang_env = (t / 0.002).min(1.0) * (-t * 24.0).exp();
+        let twang = (twang_phase.sin() * 0.7 + (twang_phase * 2.0).sin() * 0.3) * twang_env;
+        // High crystalline starlight chime sweeping upward.
+        let zing_freq = 920.0 + 780.0 * (1.0 - (-t * 28.0).exp());
+        zing_phase += std::f32::consts::TAU * zing_freq / SAMPLE_RATE as f32;
+        let zing_env = (t / 0.003).min(1.0) * (-t * 18.0).exp() * (1.0 - u);
+        let zing = (zing_phase.sin() * 0.65 + (zing_phase * 1.5).sin() * 0.35) * zing_env;
+        let s = twang * 0.58 + zing * 0.52;
+        pcm.push(((s * 0.90).clamp(-1.0, 1.0) * 28_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a crisp crystalline starlight spark pop when an arrow impacts a wall or target.
+pub(crate) fn synthesize_bow_hit_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.11;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0_f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        let freq = 1320.0 - 520.0 * u;
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let env = (t / 0.002).min(1.0) * (-t * 32.0).exp();
+        let s = phase.sin() * 0.6 + (phase * 2.0).sin() * 0.4;
+        pcm.push(((s * env * 0.72).clamp(-1.0, 1.0) * 26_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a subtle high star-glint chime when the 1-second Starlight Bow cooldown finishes.
+pub(crate) fn synthesize_bow_ready_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.085;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let env = (t / 0.003).min(1.0) * (-t * 36.0).exp();
+        let s = (std::f32::consts::TAU * 1567.98 * t).sin() * 0.65
+            + (std::f32::consts::TAU * 2093.00 * t).sin() * 0.35;
+        pcm.push(((s * env * 0.42).clamp(-1.0, 1.0) * 22_000.0) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a crisp, light stone click-drop when an immediate-drop platform releases.
+pub(crate) fn synthesize_platform_drop_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.12;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        let freq = 230.0 * (-t * 14.0).exp() + 88.0;
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let attack = (t / 0.002).min(1.0);
+        let env = attack * (1.0 - u).powf(1.9);
+        let body = phase.sin() * 0.72 + (phase * 2.0).sin() * 0.28;
+        let click = if t < 0.012 {
+            (std::f32::consts::TAU * 620.0 * t).sin() * (1.0 - t / 0.012) * 0.30
+        } else {
+            0.0
+        };
+        let sample = (body * env * 0.58 + click).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a wooden creak/rattle when a shudder platform starts shaking.
+pub(crate) fn synthesize_platform_shudder_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.16;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        // Three quick hollow wooden taps.
+        let pulse = ((t * 28.0 * std::f32::consts::TAU).sin() * 0.5 + 0.5).powf(1.4);
+        let freq = 340.0 - 95.0 * u;
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let attack = (t / 0.003).min(1.0);
+        let env = attack * (1.0 - u).powf(1.3) * (0.45 + 0.55 * pulse);
+        let body = phase.sin() * 0.64 + (phase * 2.5).sin() * 0.26 + (phase * 4.0).sin() * 0.10;
+        let sample = (body * env * 0.56).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a short, light 16-bit flick/pop when releasing or kicking a shell.
+pub(crate) fn synthesize_release_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.085;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+
+        // Quick soft upward flick (250 Hz -> 520 Hz) with a light tap at onset.
+        let freq = 250.0 + 270.0 * (1.0 - (-t * 28.0).exp());
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let attack = (t / 0.003).min(1.0);
+        let env = attack * (1.0 - u).powf(1.9);
+        let body = phase.sin() * 0.76 + (phase * 2.0).sin() * 0.24;
+        let tap = if t < 0.010 {
+            (std::f32::consts::TAU * 780.0 * t).sin() * (1.0 - t / 0.010) * 0.24
+        } else {
+            0.0
+        };
+        let sample = (body * env * 0.62 + tap).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a crisp, armored 16-bit shell-tuck clack when compacting a roller.
+pub(crate) fn synthesize_compact_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.11;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+
+        // Snappy hollow-shell clack followed by a quick rising tuck chirp.
+        let freq = if t < 0.025 {
+            240.0 + (t / 0.025) * 320.0
+        } else {
+            560.0 * (-(t - 0.025) * 10.0).exp() + 260.0
+        };
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let attack = (t / 0.002).min(1.0);
+        let env = attack * (1.0 - u).powf(1.8);
+        let body = phase.sin() * 0.68 + (phase * 2.0).sin() * 0.22 + (phase * 3.0).sin() * 0.10;
+        let click = if t < 0.012 {
+            let p = std::f32::consts::TAU * 1180.0 * t;
+            (p.sin() * 0.7 + (p * 1.5).sin() * 0.3) * (1.0 - t / 0.012) * 0.38
+        } else {
+            0.0
+        };
+        let sample = (body * env * 0.68 + click).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a crisp, bouncy 16-bit stomp pop as an in-memory WAV.
+pub(crate) fn synthesize_stomp_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.12;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+        // Quick bouncy drop followed by a warm pop overtone.
+        let freq = 460.0 * (-t * 14.0).exp() + 145.0;
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let attack = (t / 0.003).min(1.0);
+        let env = attack * (1.0 - u).powf(1.6);
+        let body = phase.sin() * 0.78 + (phase * 2.0).sin() * 0.22;
+        let snap = if t < 0.018 {
+            (std::f32::consts::TAU * 920.0 * t).sin() * (1.0 - t / 0.018) * 0.30
+        } else {
+            0.0
+        };
+        let sample = ((body * env * 0.72) + snap).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a punchy 16-bit impact bonk + ascending chime note for shell knock-off kills.
+pub(crate) fn synthesize_knock_sfx_wav(combo: usize) -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.18;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let base_freq = KNOCK_COMBO_FREQS[combo.min(KNOCK_COMBO_FREQS.len() - 1)];
+    let is_peak = combo >= KNOCK_COMBO_FREQS.len() - 1;
+    let mut bonk_phase = 0.0f32;
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+
+        // Short tactile thwack transient at contact.
+        let bonk_freq = 320.0 * (-t * 42.0).exp() + 110.0;
+        bonk_phase += std::f32::consts::TAU * bonk_freq / SAMPLE_RATE as f32;
+        let bonk_env = if t < 0.035 {
+            (1.0 - t / 0.035).powf(2.0)
+        } else {
+            0.0
+        };
+        let bonk = bonk_phase.sin() * bonk_env * 0.45;
+
+        // Bright 16-bit ascending note (slight grace step at top combo).
+        let note_freq = if is_peak && t >= 0.055 {
+            base_freq * 1.5
+        } else {
+            base_freq
+        };
+        let attack = (t / 0.004).min(1.0);
+        let chime_env = attack * (-t * 15.0).exp();
+        let p = std::f32::consts::TAU * note_freq * t;
+        let chime =
+            (p.sin() * 0.68 + (p * 2.0).sin() * 0.24 + (p * 3.0).sin() * 0.08) * chime_env * 0.62;
+
+        let sample = (bonk + chime).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a punchy 16-bit hit thud + short descending stumble jingle when hit by an enemy.
+pub(crate) fn synthesize_player_hit_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.42;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut thud_phase = 0.0f32;
+    let mut note_phase = 0.0f32;
+
+    // Short 4-note descending stumble (E5 -> D5 -> C5 -> G4).
+    const NOTES: [(f32, f32, f32); 4] = [
+        (0.00, 0.08, 659.25),
+        (0.08, 0.16, 587.33),
+        (0.16, 0.24, 523.25),
+        (0.24, 0.42, 392.00),
+    ];
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+
+        // Low tactile hit thud at impact.
+        let thud_freq = 210.0 * (-t * 28.0).exp() + 72.0;
+        thud_phase += std::f32::consts::TAU * thud_freq / SAMPLE_RATE as f32;
+        let thud_env = if t < 0.06 {
+            (1.0 - t / 0.06).powf(2.0)
+        } else {
+            0.0
+        };
+        let thud = thud_phase.sin() * thud_env * 0.55;
+
+        let mut note = 0.0f32;
+        for &(start, end, freq) in &NOTES {
+            if t >= start && t < end {
+                let lt = t - start;
+                let dur = end - start;
+                let slide = if end >= 0.40 {
+                    freq * (1.0 - 0.14 * (lt / dur))
+                } else {
+                    freq
+                };
+                note_phase += std::f32::consts::TAU * slide / SAMPLE_RATE as f32;
+                let attack = (lt / 0.005).min(1.0);
+                let env = attack * (1.0 - lt / dur).powf(1.3);
+                // Warm retro triangle/square blend.
+                let wave = note_phase.sin() * 0.65
+                    + (note_phase * 2.0).sin() * 0.20
+                    + (note_phase * 3.0).sin() * 0.15;
+                note = wave * env * 0.58;
+                break;
+            }
+        }
+
+        let sample = (thud + note).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a playful falling slide-whistle + soft airy whoosh when falling into a pit.
+pub(crate) fn synthesize_pit_fall_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.48;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+    let mut rng: u32 = 0xB17E_F00D;
+    let mut lp = 0.0f32;
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let u = t / DURATION_SECS;
+
+        // Smooth downward pitch whistle (760 Hz -> 145 Hz) with subtle vibrato.
+        let base_freq = 145.0 + 615.0 * (-t * 4.4).exp();
+        let vibrato = 1.0 + 0.015 * (std::f32::consts::TAU * 11.0 * t).sin();
+        phase += std::f32::consts::TAU * base_freq * vibrato / SAMPLE_RATE as f32;
+
+        let attack = (t / 0.015).min(1.0);
+        let env = attack * (1.0 - u).powf(1.25);
+        let whistle =
+            (phase.sin() * 0.80 + (phase * 2.0).sin() * 0.15 + (phase * 3.0).sin() * 0.05)
+                * env
+                * 0.60;
+
+        // Soft breeze whoosh layered beneath the fall.
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let white = ((rng >> 16) as f32 / 32768.0) - 1.0;
+        lp += 0.08 * (white - lp);
+        let breeze = lp * (u * std::f32::consts::PI).sin() * 0.24;
+
+        // Quiet muted thump near the bottom of the fall.
+        let plop = if t >= 0.36 {
+            let lt = t - 0.36;
+            let penv = (1.0 - lt / 0.12).max(0.0).powf(2.2);
+            (std::f32::consts::TAU * 105.0 * lt).sin() * penv * 0.28
+        } else {
+            0.0
+        };
+
+        let sample = (whistle + breeze + plop).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a bright 16-bit golden meadow bell strike followed by a short celebratory chime fanfare.
+pub(crate) fn synthesize_goal_bell_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 1.60;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+
+    // Cheerful ascending D-major bell chime fanfare (start, duration, freq Hz, gain).
+    const CHIMES: [(f32, f32, f32, f32); 9] = [
+        (0.00, 0.72, 587.33, 0.48),  // D5 bell strike
+        (0.14, 0.36, 739.99, 0.32),  // F#5
+        (0.27, 0.36, 880.00, 0.34),  // A5
+        (0.40, 0.42, 1174.66, 0.38), // D6
+        (0.55, 0.30, 987.77, 0.30),  // B5
+        (0.67, 0.30, 1108.73, 0.32), // C#6
+        (0.80, 0.80, 1174.66, 0.42), // D6 final bell chord root
+        (0.80, 0.78, 880.00, 0.24),  // A5 chord fifth
+        (0.80, 0.75, 739.99, 0.20),  // F#5 chord third
+    ];
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let mut mix = 0.0f32;
+
+        // Initial metallic golden bell ring with inharmonic chime overtones + crisp clapper tap.
+        if t < 0.95 {
+            let attack = (t / 0.0025).min(1.0);
+            let p1 = std::f32::consts::TAU * 587.33 * t;
+            let p2 = std::f32::consts::TAU * 1174.66 * t;
+            let p3 = std::f32::consts::TAU * 1409.6 * t; // classic bell minor-third/shimmer partial
+            let p4 = std::f32::consts::TAU * 1762.0 * t;
+            let bell = p1.sin() * (-t * 4.2).exp() * 0.44
+                + p2.sin() * (-t * 6.5).exp() * 0.28
+                + p3.sin() * (-t * 9.5).exp() * 0.16
+                + p4.sin() * (-t * 14.0).exp() * 0.10;
+            let clapper = if t < 0.014 {
+                (std::f32::consts::TAU * 2640.0 * t).sin() * (1.0 - t / 0.014).powf(2.0) * 0.28
+            } else {
+                0.0
+            };
+            mix += attack * (bell * 0.56 + clapper);
+        }
+
+        for &(start, dur, freq, gain) in &CHIMES {
+            if t >= start && t < start + dur {
+                let lt = t - start;
+                let attack = (lt / 0.004).min(1.0);
+                let decay = (-lt * (4.8 / dur.max(0.25))).exp();
+                let fade_out = ((dur - lt) / 0.03).clamp(0.0, 1.0);
+                let p = std::f32::consts::TAU * freq * lt;
+                let tone = p.sin() * 0.70
+                    + (p * 2.0).sin() * 0.20 * (-lt * 6.0).exp()
+                    + (p * 3.0).sin() * 0.10 * (-lt * 11.0).exp();
+                mix += tone * attack * decay * fade_out * gain;
+            }
+        }
+
+        let sample = mix.clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a crisp 16-bit two-note coin pickup chime (B5 -> E6).
+pub(crate) fn synthesize_coin_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.25;
+    const SPLIT_SECS: f32 = 0.055;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+    let mut phase = 0.0f32;
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let (freq, lt, decay_rate) = if t < SPLIT_SECS {
+            (987.77f32, t, 8.0f32) // B5
+        } else {
+            (1318.51f32, t - SPLIT_SECS, 14.0f32) // E6
+        };
+        phase += std::f32::consts::TAU * freq / SAMPLE_RATE as f32;
+        let attack = (lt / 0.002).min(1.0);
+        let env = attack * (-lt * decay_rate).exp();
+        let fade = ((DURATION_SECS - t) / 0.02).clamp(0.0, 1.0);
+        let wave = phase.sin() * 0.65
+            + (phase * 2.0).sin() * 0.22 * (-lt * 10.0).exp()
+            + (phase * 3.0).sin() * 0.10 * (-lt * 18.0).exp();
+        let sample = (wave * env * fade * 0.85).clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+/// Synthesize a sparkling 16-bit ascending lunar chime when collecting a big Moon Coin.
+pub(crate) fn synthesize_moon_coin_sfx_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_SECS: f32 = 0.62;
+    let num_samples = (SAMPLE_RATE as f32 * DURATION_SECS) as usize;
+    let mut pcm = Vec::with_capacity(num_samples);
+
+    const NOTES: [(f32, f32, f32, f32); 5] = [
+        (0.00, 0.22, 659.25, 0.36),  // E5
+        (0.06, 0.24, 830.61, 0.36),  // G#5
+        (0.12, 0.28, 987.77, 0.38),  // B5
+        (0.18, 0.44, 1318.51, 0.44), // E6
+        (0.18, 0.42, 1661.22, 0.24), // G#6 shimmer
+    ];
+
+    for i in 0..num_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let mut mix = 0.0f32;
+        for &(start, dur, freq, gain) in &NOTES {
+            if t >= start && t < start + dur {
+                let lt = t - start;
+                let attack = (lt / 0.003).min(1.0);
+                let decay = (-lt * (5.2 / dur.max(0.2))).exp();
+                let fade = ((dur - lt) / 0.03).clamp(0.0, 1.0);
+                let p = std::f32::consts::TAU * freq * lt;
+                let tone = p.sin() * 0.68
+                    + (p * 2.0).sin() * 0.22 * (-lt * 7.0).exp()
+                    + (p * 3.0).sin() * 0.10 * (-lt * 12.0).exp();
+                mix += tone * attack * decay * fade * gain;
+            }
+        }
+        let sample = mix.clamp(-0.98, 0.98);
+        pcm.push((sample * i16::MAX as f32) as i16);
+    }
+
+    pcm_to_wav(SAMPLE_RATE, &pcm)
+}
+
+pub(crate) fn embedded_music(name: &str) -> Option<&'static [u8]> {
+    embedded::MUSIC
+        .iter()
+        .find(|(id, _)| *id == name)
+        .map(|(_, bytes)| *bytes)
+}
+
+pub(crate) fn load_music_bytes(name: &str) -> Result<Vec<u8>, String> {
+    let path = std::path::Path::new("content").join("music").join(name);
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(bytes),
+        Err(err) => embedded_music(name)
+            .map(|b| b.to_vec())
+            .ok_or_else(|| format!("{}: {err}", path.display())),
+    }
+}
+
+pub(crate) fn decode_mp3_to_wav(mp3: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoder = rmp3::Decoder::new(mp3);
+    let mut sample_rate = 0u32;
+    let mut channels = 0u16;
+    let mut pcm: Vec<i16> = Vec::new();
+    while let Some(frame) = decoder.next() {
+        if let rmp3::Frame::Audio(audio) = frame {
+            if sample_rate == 0 {
+                sample_rate = audio.sample_rate();
+                channels = audio.channels();
+            }
+            pcm.extend_from_slice(audio.samples());
+        }
+    }
+    if sample_rate == 0 || channels == 0 || pcm.is_empty() {
+        return Err("empty or invalid MP3 stream".into());
+    }
+    let data_bytes = u32::try_from(pcm.len() * 2).map_err(|_| "MP3 too large".to_string())?;
+    let byte_rate = sample_rate * u32::from(channels) * 2;
+    let block_align = channels * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for s in pcm {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    Ok(wav)
+}
+
+pub(crate) fn prepare_audio_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let is_mp3 = std::path::Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"));
+    if is_mp3 {
+        decode_mp3_to_wav(&bytes)
+    } else {
+        Ok(bytes)
+    }
+}
+
+pub(crate) struct MusicPlayer {
+    track: Option<String>,
+    sound: Option<Sound>,
+    pub(crate) muted: bool,
+}
+
+impl MusicPlayer {
+    pub(crate) fn new() -> Self {
+        Self {
+            track: None,
+            sound: None,
+            muted: false,
+        }
+    }
+
+    pub(crate) async fn set_track(
+        &mut self,
+        track: Option<&str>,
+        force_reload: bool,
+    ) -> Result<(), String> {
+        if !force_reload && self.track.as_deref() == track {
+            return Ok(());
+        }
+        if let Some(s) = self.sound.take() {
+            stop_sound(&s);
+        }
+        self.track = None;
+        let Some(name) = track else {
+            return Ok(());
+        };
+        let raw = load_music_bytes(name)?;
+        let bytes = prepare_audio_bytes(name, raw)?;
+        let sound = load_sound_from_bytes(&bytes)
+            .await
+            .map_err(|e| format!("{name}: {e}"))?;
+        let volume = if self.muted { 0.0 } else { MUSIC_VOLUME };
+        play_sound(
+            &sound,
+            PlaySoundParams {
+                looped: true,
+                volume,
+            },
+        );
+        self.track = Some(name.to_string());
+        self.sound = Some(sound);
+        Ok(())
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if let Some(s) = self.sound.take() {
+            stop_sound(&s);
+        }
+        self.track = None;
+    }
+
+    pub(crate) fn toggle_mute(&mut self) -> bool {
+        self.muted = !self.muted;
+        if let Some(s) = &self.sound {
+            let volume = if self.muted { 0.0 } else { MUSIC_VOLUME };
+            set_sound_volume(s, volume);
+        }
+        self.muted
+    }
+}
+
+pub(crate) fn play_sfx(sfx: Option<&Sound>, muted: bool, volume: f32) {
+    if !muted && let Some(sound) = sfx {
+        play_sound(
+            sound,
+            PlaySoundParams {
+                looped: false,
+                volume,
+            },
+        );
+    }
+}

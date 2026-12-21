@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/script-api", "crates/core", "crates/script-rhai", "crates/headless", "crates/bot", "crates/frontend", "crates/editor", "crates/web-check"]
+members = ["crates/script-api", "crates/core", "crates/script-rhai", "crates/headless", "crates/bot", "crates/frontend", "crates/editor", "crates/workspace-hack"]
 default-members = ["crates/frontend"]
 
 [workspace.package]
@@ -20,16 +20,14 @@ superluna-core = { path = "crates/core" }
 superluna-script-rhai = { path = "crates/script-rhai" }
 superluna-headless = { path = "crates/headless" }
 
+# Full debug info makes debug builds several gigabytes; line tables keep
+# file/line backtraces while shrinking artifacts and speeding up linking.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 debug = 1
-
-# Small optimised build for the browser: `cargo build --profile web --target wasm32-unknown-unknown -p superluna-frontend`
-[profile.web]
-inherits = "release"
-debug = false
-strip = true
-lto = true
-codegen-units = 1

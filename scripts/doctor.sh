@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # What this machine can do in this repo, grouped by kind of work.
 #   scripts/doctor.sh             # every group; a report, always exits 0
-#   scripts/doctor.sh web push    # just these; exits 1 if any check fails
-# Groups: build play web push. scripts/ci.sh needs build and web.
+#   scripts/doctor.sh build push  # just these; exits 1 if any check fails
+# Groups: build play push. scripts/ci.sh needs build.
 set -u
 cd "$(dirname "$0")/.."
 
-all="build play web push"
+all="build play push"
 failed=0
 
 if [ -t 1 ]; then G=$'\033[32m' R=$'\033[31m' N=$'\033[0m'; else G= R= N=; fi
@@ -21,6 +21,7 @@ build() {
 	tool cargo "install Rust: https://rustup.rs"
 	if cargo fmt --version >/dev/null 2>&1; then ok "cargo fmt"; else bad "cargo fmt missing" "rustup component add rustfmt"; fi
 	if cargo clippy --version >/dev/null 2>&1; then ok "cargo clippy"; else bad "cargo clippy missing" "rustup component add clippy"; fi
+	if command -v cargo-hakari >/dev/null 2>&1; then ok "cargo hakari"; else bad "cargo-hakari not found (only needed when changing dependencies)" "cargo install cargo-hakari --locked"; fi
 }
 
 play() {
@@ -35,17 +36,6 @@ play() {
 		bad "missing ALSA/X11/Xi/GL development libraries" \
 			"sudo dnf install alsa-lib-devel libX11-devel libXi-devel mesa-libGL-devel"
 	fi
-}
-
-web() {
-	echo "web: build for the browser and check replays under WebAssembly"
-	if rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown; then
-		ok "Rust target wasm32-unknown-unknown"
-	else
-		bad "Rust target wasm32-unknown-unknown missing" "rustup target add wasm32-unknown-unknown"
-	fi
-	tool node "$(pkg fnm), then fnm install --lts"
-	tool python3 "$(pkg python3) (only to serve web/dist locally)"
 }
 
 push() {
