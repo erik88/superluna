@@ -6294,6 +6294,41 @@ mod tests {
     }
 
     #[test]
+    fn embedded_levels_and_worlds_reference_valid_music_tracks() {
+        let loaded = load_embedded();
+        assert_eq!(
+            loaded.levels["meadow-1"].music.as_deref(),
+            Some("04-meadow-trail.ogg")
+        );
+        assert_eq!(
+            loaded.levels["meadow-2"].music.as_deref(),
+            Some("04-meadow-trail.ogg")
+        );
+
+        let ogg = embedded_music("04-meadow-trail.ogg").expect("embedded ogg track exists");
+        let prepared_ogg =
+            prepare_audio_bytes("04-meadow-trail.ogg", ogg.to_vec()).expect("prepares ogg");
+        assert_eq!(&prepared_ogg[0..4], b"OggS");
+
+        for (id, level) in &loaded.levels {
+            if let Some(track) = level.music.as_deref() {
+                let bytes = embedded_music(track)
+                    .unwrap_or_else(|| panic!("level {id} references missing track {track}"));
+                prepare_audio_bytes(track, bytes.to_vec())
+                    .unwrap_or_else(|e| panic!("level {id} track {track} failed to prepare: {e}"));
+            }
+        }
+        for (id, world) in &loaded.worlds {
+            if let Some(track) = world.music.as_deref() {
+                let bytes = embedded_music(track)
+                    .unwrap_or_else(|| panic!("world {id} references missing track {track}"));
+                prepare_audio_bytes(track, bytes.to_vec())
+                    .unwrap_or_else(|e| panic!("world {id} track {track} failed to prepare: {e}"));
+            }
+        }
+    }
+
+    #[test]
     fn sprint_fx_spawns_trail_at_top_sprint() {
         let loaded = load_embedded();
         let flat_ron = format!(

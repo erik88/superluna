@@ -2,7 +2,7 @@
 (
     id: "meadow-2",
     name: "Rolling Bluffs",
-    music: Some("02-whimsical-hillside.mp3"),
+    music: Some("04-meadow-trail.ogg"),
     legend: { 'w': "walker", 'h': "hopper", 'r': "roller", 's': "stone" },
     slopes: [
         // Opening gentle ascent and steep downhill slide hill

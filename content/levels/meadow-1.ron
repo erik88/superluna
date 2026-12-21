@@ -3,7 +3,7 @@
 (
     id: "meadow-1",
     name: "Meadow 1",
-    music: Some("02-whimsical-hillside.mp3"),
+    music: Some("04-meadow-trail.ogg"),
     legend: { 'w': "walker", 'h': "hopper", 'r': "roller", 's': "stone" },
     slopes: [
         // Gentle 2:1 solid ramp leading up onto the mid-left plateau
