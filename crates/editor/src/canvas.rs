@@ -282,23 +282,19 @@ pub fn show_canvas(
         }
     }
 
-    // Handle scroll zoom toward pointer.
+    // Handle pinch / Cmd+Ctrl+scroll zoom toward pointer, and 2D scroll panning (two-finger swipe / wheel).
     if response.hovered() {
-        let scroll_delta = ui.input(|i| i.raw_scroll_delta);
         let zoom_delta = ui.input(|i| i.zoom_delta());
+        let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
         let pointer_pos = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center());
-        let factor = if (zoom_delta - 1.0).abs() > 0.001 {
-            zoom_delta
-        } else if scroll_delta.y.abs() > 0.01 {
-            (1.0 + scroll_delta.y * 0.0022).clamp(0.7, 1.4)
-        } else {
-            1.0
-        };
-        if (factor - 1.0).abs() > 0.0005 {
+        if (zoom_delta - 1.0).abs() > 0.0005 {
             let before = camera.screen_to_world(rect.min, pointer_pos);
-            camera.zoom = (camera.zoom * factor).clamp(0.5, 6.0);
+            camera.zoom = (camera.zoom * zoom_delta).clamp(0.5, 6.0);
             let after = camera.screen_to_world(rect.min, pointer_pos);
             camera.pan += before - after;
+        }
+        if scroll_delta.length_sq() > 0.0001 {
+            camera.pan -= scroll_delta / camera.zoom;
         }
     }
 

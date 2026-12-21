@@ -1488,7 +1488,7 @@ impl EditorApp {
                     } else {
                         ui.colored_label(
                             Color32::from_rgb(155, 165, 185),
-                            "Scroll: zoom · Mid-drag/Space: pan · Right-click: erase · Alt+Click: pick",
+                            "Scroll/Space: pan · Pinch/Ctrl+Scroll: zoom · Right-click: erase · Alt+Click: pick",
                         );
                     }
                 });
