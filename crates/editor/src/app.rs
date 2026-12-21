@@ -59,7 +59,7 @@ impl EditorApp {
     ) -> Self {
         let content_dir = repo_root.join("content");
         let defs = load_entity_defs(&content_dir);
-        let music_tracks = scan_files(&content_dir.join("music"), "mp3")
+        let music_tracks = scan_files_with_exts(&content_dir.join("music"), &["mp3", "ogg", "wav"])
             .into_iter()
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
             .collect();
@@ -1663,12 +1663,20 @@ fn load_entity_defs(content_dir: &Path) -> BTreeMap<String, EntityDef> {
 }
 
 fn scan_files(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    scan_files_with_exts(dir, &[ext])
+}
+
+fn scan_files_with_exts(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some(ext))
+        .filter(|p| {
+            p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|e| exts.iter().any(|allowed| e.eq_ignore_ascii_case(allowed)))
+        })
         .collect();
     out.sort();
     out

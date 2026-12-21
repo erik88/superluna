@@ -91,7 +91,7 @@ mod embedded {
             include_str!("../../../content/scripts/starlight_bow.rhai"),
         ),
     ];
-    pub const MUSIC: [(&str, &[u8]); 3] = [
+    pub const MUSIC: [(&str, &[u8]); 4] = [
         (
             "01-sunny-meadow.mp3",
             include_bytes!("../../../content/music/01-sunny-meadow.mp3"),
@@ -103,6 +103,10 @@ mod embedded {
         (
             "03-athletic-groove.mp3",
             include_bytes!("../../../content/music/03-athletic-groove.mp3"),
+        ),
+        (
+            "04-meadow-trail.ogg",
+            include_bytes!("../../../content/music/04-meadow-trail.ogg"),
         ),
     ];
     pub const TILES_MEADOW: &[u8] = include_bytes!("../../../content/tilesets/meadow.png");
