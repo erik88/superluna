@@ -7,6 +7,7 @@
 
 mod assets;
 mod audio;
+mod font;
 mod fx;
 mod input;
 mod moonwing_art;
@@ -909,7 +910,7 @@ async fn main() {
                     &level_clear_fx,
                 );
                 let secs = game.state.frame as f32 / superluna_core::FPS as f32;
-                draw_hud_text(&format!("{secs:5.1}s"), 4.0, 12.0, 16.0);
+                draw_hud_text(&art.font, &format!("{secs:5.1}s"), 4.0, 5.0, 1);
                 draw_coin_hud(&game, &art);
                 match game.state.status {
                     Status::Won => {
@@ -938,29 +939,39 @@ async fn main() {
                             } else {
                                 format!("STAGE CLEAR!  {secs:.1}s")
                             };
-                            let dims = measure_text(&title, None, 18, 1.0);
-                            let tx = (box_x + (box_w - dims.width) * 0.5).floor();
-                            let ty = (box_y + (box_h - dims.height) * 0.5 + dims.offset_y).floor();
+                            let (w2, _) = art.font.measure_text(&title, 2);
+                            let scale = if w2 <= box_w - 12.0 { 2 } else { 1 };
+                            let (tw, _) = art.font.measure_text(&title, scale);
+                            let th = (font::CAP_HEIGHT * scale) as f32;
+                            let tx = (box_x + (box_w - tw) * 0.5).floor();
+                            let ty = (box_y + (box_h - th) * 0.5).floor();
                             let light = Color::new(HUD_LIGHT.r, HUD_LIGHT.g, HUD_LIGHT.b, alpha);
                             let shadow =
                                 Color::new(HUD_SHADOW.r, HUD_SHADOW.g, HUD_SHADOW.b, alpha);
-                            draw_text(&title, tx + 1.0, ty + 1.0, 18.0, shadow);
-                            draw_text(&title, tx, ty, 18.0, light);
+                            art.font
+                                .draw_text_shadowed(&title, tx, ty, scale, light, shadow);
                         }
                     }
                     Status::Dead | Status::Playing => {}
                 }
                 if pause_menu.open {
-                    draw_pause_menu(&pause_menu, &game.level.name);
+                    draw_pause_menu(&pause_menu, &game.level.name, &art.font);
                 }
                 if let Some(err) = game.state.script_errors.last() {
-                    draw_text(err, 4.0, 26.0, 12.0, RED);
+                    art.font.draw_text_shadowed(
+                        err,
+                        4.0,
+                        20.0,
+                        1,
+                        Color::new(1.0, 0.36, 0.36, 1.0),
+                        HUD_SHADOW,
+                    );
                 }
             }
         }
 
         if now < message_until {
-            draw_hud_text(&message, 4.0, SCREEN_H as f32 - 6.0, 14.0);
+            draw_hud_text(&art.font, &message, 4.0, SCREEN_H as f32 - 12.0, 1);
         }
 
         let fade_a = fade.alpha();

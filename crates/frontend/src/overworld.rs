@@ -9,6 +9,7 @@ use superluna_core::{
     WorldTheme, sample_polyline_sub,
 };
 
+use crate::font::PixelFont;
 use crate::overworld_art::{BakedWorldCanvas, bake_world_canvas, sample_smooth_spline};
 use crate::{Art, HUD_LIGHT, HUD_SHADOW, draw_hud_text, pcm_to_wav};
 
@@ -368,7 +369,7 @@ impl PauseMenu {
     }
 }
 
-pub fn draw_pause_menu(menu: &PauseMenu, level_name: &str) {
+pub fn draw_pause_menu(menu: &PauseMenu, level_name: &str, font: &PixelFont) {
     if !menu.open {
         return;
     }
@@ -380,34 +381,49 @@ pub fn draw_pause_menu(menu: &PauseMenu, level_name: &str) {
         Color::new(0.06, 0.08, 0.14, 0.56),
     );
     let bw = 152.0;
-    let bh = 86.0;
+    let bh = 90.0;
     let bx = ((SCREEN_W as f32 - bw) * 0.5).floor();
     let by = ((SCREEN_H as f32 - bh) * 0.5).floor();
     draw_rectangle(bx, by, bw, bh, Color::new(0.11, 0.15, 0.23, 0.94));
     draw_rectangle_lines(bx, by, bw, bh, 1.0, Color::new(0.96, 0.86, 0.52, 0.95));
-    draw_hud_text("PAUSED", bx + 48.0, by + 16.0, 16.0);
-    draw_text(
+
+    let (title_w, _) = font.measure_text("PAUSED", 2);
+    let title_x = (bx + (bw - title_w) * 0.5).floor();
+    draw_hud_text(font, "PAUSED", title_x, by + 8.0, 2);
+
+    let (name_w, _) = font.measure_text(level_name, 1);
+    let name_x = (bx + (bw - name_w) * 0.5).floor();
+    font.draw_text_shadowed(
         level_name,
+        name_x,
+        by + 26.0,
+        1,
+        Color::new(0.78, 0.86, 0.96, 0.95),
+        HUD_SHADOW,
+    );
+    draw_rectangle(
         bx + 12.0,
-        by + 29.0,
-        12.0,
-        Color::new(0.78, 0.86, 0.96, 0.9),
+        by + 36.0,
+        bw - 24.0,
+        1.0,
+        Color::new(0.96, 0.86, 0.52, 0.35),
     );
 
     for (i, &(_, label)) in PauseMenu::ITEMS.iter().enumerate() {
-        let y = by + 46.0 + i as f32 * 15.0;
+        let row_y = by + 40.0 + i as f32 * 15.0;
+        let text_y = row_y + 3.0;
         let selected = i == menu.selected;
         if selected {
             draw_rectangle(
                 bx + 10.0,
-                y - 10.0,
+                row_y,
                 bw - 20.0,
                 13.0,
                 Color::new(0.28, 0.38, 0.54, 0.85),
             );
-            draw_hud_text(">", bx + 14.0, y, 14.0);
+            draw_hud_text(font, ">", bx + 15.0, text_y, 1);
         }
-        draw_hud_text(label, bx + 26.0, y, 14.0);
+        draw_hud_text(font, label, bx + 25.0, text_y, 1);
     }
 }
 
@@ -614,28 +630,21 @@ pub fn draw_overworld(
             if !unlocked {
                 let have = progress.total_moon_coins();
                 let tag = format!("{have}/{required}");
-                let pw = 24.0;
-                draw_rectangle(
-                    gx - 4.0,
-                    gy - 10.0,
-                    pw,
-                    10.0,
-                    Color::new(0.10, 0.11, 0.22, 0.90),
-                );
-                draw_rectangle_lines(
-                    gx - 4.0,
-                    gy - 10.0,
-                    pw,
-                    10.0,
-                    1.0,
-                    Color::new(0.96, 0.84, 0.42, 0.92),
-                );
-                draw_text(
+                let (tag_w, _) = art.font.measure_text(&tag, 1);
+                let pw = (tag_w + 8.0).max(22.0);
+                let ph = 12.0;
+                let bx = (gx + 8.0 - pw * 0.5).floor();
+                let by = (gy - ph).floor();
+                draw_rectangle(bx, by, pw, ph, Color::new(0.10, 0.11, 0.22, 0.90));
+                draw_rectangle_lines(bx, by, pw, ph, 1.0, Color::new(0.96, 0.84, 0.42, 0.92));
+                let tx = (bx + (pw - tag_w) * 0.5).floor();
+                art.font.draw_text_shadowed(
                     &tag,
-                    gx - 1.0,
-                    gy - 2.0,
-                    11.0,
+                    tx,
+                    by + 2.0,
+                    1,
                     Color::new(1.0, 0.94, 0.66, 1.0),
+                    HUD_SHADOW,
                 );
             }
         }
@@ -827,16 +836,19 @@ pub fn draw_overworld(
     };
 
     // World title pill (top-left)
-    let title_w = (world.name.len() as f32 * 6.5 + 14.0).clamp(76.0, 146.0);
+    let (world_w, _) = art.font.measure_text(&world.name, 1);
+    let title_w = (world_w + 14.0).clamp(64.0, 160.0);
     draw_rectangle(4.0, 4.0, title_w, 16.0, panel_bg);
     draw_rectangle_lines(4.0, 4.0, title_w, 16.0, 1.0, panel_border);
-    draw_hud_text(&world.name, 9.0, 15.0, 14.0);
+    let title_x = (4.0 + (title_w - world_w) * 0.5).floor();
+    draw_hud_text(&art.font, &world.name, title_x, 8.0, 1);
 
     // Total Moon Coins counter (top-right)
     let total_mc = progress.total_moon_coins();
     let mc_text = format!("x{total_mc}");
-    let mc_box_w = 42.0;
-    let mc_box_x = SCREEN_W as f32 - mc_box_w - 4.0;
+    let (mc_w, _) = art.font.measure_text(&mc_text, 1);
+    let mc_box_w = (20.0 + mc_w + 6.0).max(38.0);
+    let mc_box_x = (SCREEN_W as f32 - mc_box_w - 4.0).floor();
     draw_rectangle(mc_box_x, 4.0, mc_box_w, 16.0, panel_bg);
     draw_rectangle_lines(mc_box_x, 4.0, mc_box_w, 16.0, 1.0, panel_border);
     draw_texture_ex(
@@ -849,7 +861,7 @@ pub fn draw_overworld(
             ..Default::default()
         },
     );
-    draw_hud_text(&mc_text, mc_box_x + 18.0, 15.0, 14.0);
+    draw_hud_text(&art.font, &mc_text, mc_box_x + 19.0, 8.0, 1);
 
     // 7. Bottom node info bar
     if let Some(node) = world.node(&state.current_node) {
@@ -870,7 +882,7 @@ pub fn draw_overworld(
                 .unwrap_or(&node.id),
             NodeKind::Marker => node.name.as_deref().unwrap_or(&node.id),
         };
-        draw_hud_text(label, 10.0, bar_y + 12.0, 14.0);
+        draw_hud_text(&art.font, label, 10.0, bar_y + 5.0, 1);
 
         let action_hint = match &node.kind {
             NodeKind::Level {
@@ -904,12 +916,13 @@ pub fn draw_overworld(
             }
             NodeKind::Marker => "Move with Arrows / D-Pad",
         };
-        draw_text(
+        art.font.draw_text_shadowed(
             action_hint,
             10.0,
-            bar_y + 23.0,
-            11.0,
-            Color::new(0.84, 0.90, 0.96, 0.92),
+            bar_y + 16.0,
+            1,
+            Color::new(0.84, 0.90, 0.96, 0.95),
+            HUD_SHADOW,
         );
 
         // Per-level Moon Coin slots on right side of bottom bar
@@ -941,7 +954,8 @@ pub fn draw_overworld(
     // Floating notice toast (e.g. locked Moon Coin gate reminder)
     if fx.notice_ticks > 0 && !fx.notice.is_empty() {
         let alpha = (fx.notice_ticks as f32 / 20.0).clamp(0.0, 1.0);
-        let tw = (fx.notice.len() as f32 * 6.0 + 18.0).clamp(96.0, SCREEN_W as f32 - 20.0);
+        let (notice_w, _) = art.font.measure_text(&fx.notice, 1);
+        let tw = (notice_w + 16.0).clamp(80.0, SCREEN_W as f32 - 16.0);
         let tx = ((SCREEN_W as f32 - tw) * 0.5).floor();
         let ty = 26.0;
         draw_rectangle(tx, ty, tw, 16.0, Color::new(0.11, 0.12, 0.22, 0.88 * alpha));
@@ -955,8 +969,9 @@ pub fn draw_overworld(
         );
         let light = Color::new(HUD_LIGHT.r, HUD_LIGHT.g, HUD_LIGHT.b, alpha);
         let shadow = Color::new(HUD_SHADOW.r, HUD_SHADOW.g, HUD_SHADOW.b, alpha);
-        draw_text(&fx.notice, tx + 9.0, ty + 12.0, 12.0, shadow);
-        draw_text(&fx.notice, tx + 8.0, ty + 11.0, 12.0, light);
+        let text_x = (tx + (tw - notice_w) * 0.5).floor();
+        art.font
+            .draw_text_shadowed(&fx.notice, text_x, ty + 4.0, 1, light, shadow);
     }
 }
 

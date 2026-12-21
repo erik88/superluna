@@ -2,6 +2,7 @@
 
 use crate::CliOptions;
 use crate::DEFAULT_WORLD_ID;
+use crate::font::PixelFont;
 use crate::moonwing_art::MoonwingArt;
 use crate::starlight_bow_art::StarlightBowArt;
 use macroquad::prelude::*;
@@ -136,6 +137,7 @@ pub(crate) struct Art {
     pub(crate) coins: Texture2D,
     pub(crate) moonwing: MoonwingArt,
     pub(crate) starlight_bow: StarlightBowArt,
+    pub(crate) font: PixelFont,
 }
 
 fn texture_from_png(bytes: &[u8]) -> Texture2D {
@@ -203,6 +205,7 @@ impl Art {
             coins: load_texture_asset("sprites/coins.png", embedded::SPRITE_COINS),
             moonwing: MoonwingArt::build(),
             starlight_bow: StarlightBowArt::build(),
+            font: PixelFont::new(),
         }
     }
 

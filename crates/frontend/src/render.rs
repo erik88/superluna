@@ -1,6 +1,7 @@
 //! Level world, terrain, parallax background, entity, player, and HUD rendering.
 
 use crate::assets::{Art, ThemeArt};
+use crate::font::PixelFont;
 use crate::fx::{
     BouncerFx, CoinFx, DefeatFx, LevelClearFx, MoonwingFx, PlayerDeathFx, SprintFx, StarlightBowFx,
     bird_anim, player_fox_frame,
@@ -14,9 +15,8 @@ use superluna_core::{
 pub(crate) const HUD_LIGHT: Color = Color::new(0.99, 0.98, 0.89, 1.0);
 pub(crate) const HUD_SHADOW: Color = Color::new(0.14, 0.19, 0.16, 1.0);
 
-pub(crate) fn draw_hud_text(text: &str, x: f32, y: f32, size: f32) {
-    draw_text(text, x + 1.0, y + 1.0, size, HUD_SHADOW);
-    draw_text(text, x, y, size, HUD_LIGHT);
+pub(crate) fn draw_hud_text(font: &PixelFont, text: &str, x: f32, y: f32, scale: u32) {
+    font.draw_text_shadowed(text, x, y, scale, HUD_LIGHT, HUD_SHADOW);
 }
 
 fn draw_tile(theme: &ThemeArt, tx: i32, ty: i32, x: f32, y: f32) {
@@ -219,8 +219,9 @@ pub(crate) fn draw_coin_hud(game: &Game, art: &Art) {
 
     // Top-right: regular coin counter.
     let count_text = format!("{:02}", game.state.coins);
-    let extra_digits = count_text.len().saturating_sub(2) as f32 * 8.0;
-    let icon_x = SCREEN_W as f32 - 36.0 - extra_digits;
+    let (count_w, _) = art.font.measure_text(&count_text, 1);
+    let text_x = (SCREEN_W as f32 - 5.0 - count_w).floor();
+    let icon_x = text_x - 16.0;
     draw_texture_ex(
         &art.coins,
         icon_x,
@@ -231,7 +232,7 @@ pub(crate) fn draw_coin_hud(game: &Game, art: &Art) {
             ..Default::default()
         },
     );
-    draw_hud_text(&count_text, icon_x + 15.0, 12.0, 16.0);
+    draw_hud_text(&art.font, &count_text, text_x, 5.0, 1);
 
     // Top-left (next to timer): miniature powerup icon when equipped.
     if game.state.player.powerup == Powerup::Moonwing {
