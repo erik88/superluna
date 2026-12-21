@@ -651,6 +651,8 @@ pub enum OverworldEvent {
 pub const MAP_WALK_SPEED_SUB: i32 = 384;
 /// Path-reveal draw speed in sub-pixels per 60 Hz frame (`1.25 px/frame`).
 pub const MAP_REVEAL_SPEED_SUB: i32 = 320;
+/// Confirm input buffer window on the world map in 60 Hz ticks (~0.25 s).
+pub const MAP_CONFIRM_BUFFER_TICKS: u8 = 15;
 /// Smooth camera catch-up step in sub-pixels per frame (`2.0 px/frame`).
 const MAP_CAM_SPEED_SUB: i32 = 512;
 
@@ -674,6 +676,8 @@ pub struct OverworldState {
     /// Remaining frames to highlight a bumped Moon Coin gate.
     pub gate_bump_timer: u8,
     pub gate_bump_edge: Option<String>,
+    /// Remaining 60 Hz ticks of a buffered confirm press (triggers on arrival at a level/warp).
+    pub confirm_buffer: u8,
 }
 
 impl OverworldState {
@@ -698,11 +702,51 @@ impl OverworldState {
             pending_reveals: Vec::new(),
             gate_bump_timer: 0,
             gate_bump_edge: None,
+            confirm_buffer: 0,
         }
     }
 
     pub fn is_busy(&self) -> bool {
         self.walking.is_some() || self.revealing.is_some() || !self.pending_reveals.is_empty()
+    }
+
+    /// Clear any buffered confirm press (e.g. when returning to the map or switching modes).
+    pub fn clear_confirm_buffer(&mut self) {
+        self.confirm_buffer = 0;
+    }
+
+    fn try_confirm_current_node(
+        &mut self,
+        world: &WorldMap,
+        events: &mut Vec<OverworldEvent>,
+    ) -> bool {
+        if self.confirm_buffer == 0 {
+            return false;
+        }
+        let Some(node) = world.node(&self.current_node) else {
+            self.confirm_buffer = 0;
+            return false;
+        };
+        match &node.kind {
+            NodeKind::Level { level_id, .. } => {
+                self.confirm_buffer = 0;
+                events.push(OverworldEvent::EnterLevel(level_id.clone()));
+                true
+            }
+            NodeKind::Warp {
+                target_world,
+                target_node,
+                ..
+            } => {
+                self.confirm_buffer = 0;
+                events.push(OverworldEvent::Warp {
+                    target_world: target_world.clone(),
+                    target_node: target_node.clone(),
+                });
+                true
+            }
+            NodeKind::Marker => false,
+        }
     }
 
     /// Queue unlock reveal animations for any edges in `world` whose condition is now satisfied
@@ -751,7 +795,10 @@ impl OverworldState {
         }
 
         // 1. Path reveal animation takes priority so the player watches new roads open.
+        //    Ignore and clear confirm inputs during path reveals so the player does not
+        //    accidentally enter a level before seeing the newly revealed path.
         if let Some(rev) = &mut self.revealing {
+            self.confirm_buffer = 0;
             if rev.pause_frames > 0 {
                 rev.pause_frames -= 1;
             } else {
@@ -769,6 +816,7 @@ impl OverworldState {
             return events;
         }
         if !self.pending_reveals.is_empty() {
+            self.confirm_buffer = 0;
             let next_id = self.pending_reveals.remove(0);
             if let Some(edge) = world.edges.iter().find(|e| e.id == next_id) {
                 let mut pts = world.edge_points_px(edge);
@@ -788,6 +836,12 @@ impl OverworldState {
                 self.step_camera(world);
                 return events;
             }
+        }
+
+        // Buffer confirm presses (+1 because non-consuming ticks also count down by 1,
+        // leaving `MAP_CONFIRM_BUFFER_TICKS` future ticks).
+        if confirm_pressed {
+            self.confirm_buffer = MAP_CONFIRM_BUFFER_TICKS.saturating_add(1);
         }
 
         // 2. Continue active walk along an edge polyline.
@@ -815,33 +869,22 @@ impl OverworldState {
                 progress.current_node = arrived.clone();
                 self.walking = None;
                 events.push(OverworldEvent::ArrivedNode(arrived));
+                if !self.try_confirm_current_node(world, &mut events) {
+                    // Arrived on a non-enterable Marker: clear any buffered confirm so it
+                    // cannot carry over into a subsequent walk.
+                    self.confirm_buffer = 0;
+                }
+            } else {
+                self.confirm_buffer = self.confirm_buffer.saturating_sub(1);
             }
             self.step_camera(world);
             return events;
         }
 
         // 3. Idle at current_node: handle confirm (enter level / warp) or directional walk.
-        if confirm_pressed && let Some(node) = world.node(&self.current_node) {
-            match &node.kind {
-                NodeKind::Level { level_id, .. } => {
-                    events.push(OverworldEvent::EnterLevel(level_id.clone()));
-                    self.step_camera(world);
-                    return events;
-                }
-                NodeKind::Warp {
-                    target_world,
-                    target_node,
-                    ..
-                } => {
-                    events.push(OverworldEvent::Warp {
-                        target_world: target_world.clone(),
-                        target_node: target_node.clone(),
-                    });
-                    self.step_camera(world);
-                    return events;
-                }
-                NodeKind::Marker => {}
-            }
+        if self.try_confirm_current_node(world, &mut events) {
+            self.step_camera(world);
+            return events;
         }
 
         if let Some(dir) = dir_input {
@@ -870,6 +913,8 @@ impl OverworldState {
                             dist_sub: 0,
                             total_sub,
                         });
+                        // Clear any stale confirm from a Marker/junction before walking away.
+                        self.confirm_buffer = 0;
                         events.push(OverworldEvent::StartedWalk);
                     }
                     break;
@@ -886,6 +931,7 @@ impl OverworldState {
             }
         }
 
+        self.confirm_buffer = self.confirm_buffer.saturating_sub(1);
         self.step_camera(world);
         events
     }
@@ -1136,5 +1182,244 @@ mod tests {
         assert_eq!(state.pending_reveals, vec!["e_sec".to_string()]);
         assert!(!progress.has_cleared_exit("m1", "normal"));
         assert!(progress.has_cleared_exit("m1", "secret"));
+    }
+
+    fn walk_duration_ticks(world: &WorldMap, start_node: &str, dir: MapDir) -> usize {
+        let mut worlds = BTreeMap::new();
+        worlds.insert(world.id.clone(), Arc::new(world.clone()));
+        let mut progress = WorldProgress::new(&world.id, start_node);
+        progress.unlock_all = true;
+        progress.seed_initial_reveals(&worlds);
+        let mut state = OverworldState::new(world, start_node);
+        let evs = state.step(world, &mut progress, Some(dir), false);
+        assert_eq!(evs, vec![OverworldEvent::StartedWalk]);
+        for tick in 1..=300 {
+            let evs = state.step(world, &mut progress, None, false);
+            if evs
+                .iter()
+                .any(|e| matches!(e, OverworldEvent::ArrivedNode(_)))
+            {
+                return tick;
+            }
+        }
+        panic!("walk from {start_node} ({dir:?}) did not arrive");
+    }
+
+    #[test]
+    fn confirm_pressed_within_buffer_enters_level_or_warp_on_arrival() {
+        let world = Arc::new(WorldMap::parse(sample_world_ron()).expect("valid world"));
+        let mut worlds = BTreeMap::new();
+        worlds.insert(world.id.clone(), world.clone());
+
+        // 1. Level arrival: pressing confirm at exact buffer boundary (`MAP_CONFIRM_BUFFER_TICKS`
+        //    ticks before arrival) and on the arrival tick both enter the level automatically.
+        let total_ticks = walk_duration_ticks(&world, "start", MapDir::Right);
+        assert!(
+            total_ticks > usize::from(MAP_CONFIRM_BUFFER_TICKS) + 2,
+            "test walk must be longer than buffer ({total_ticks} ticks)"
+        );
+
+        for lead in [0usize, 5, usize::from(MAP_CONFIRM_BUFFER_TICKS)] {
+            let mut progress = WorldProgress::new(&world.id, "start");
+            progress.seed_initial_reveals(&worlds);
+            let mut state = OverworldState::new(&world, "start");
+            assert_eq!(
+                state.step(&world, &mut progress, Some(MapDir::Right), false),
+                vec![OverworldEvent::StartedWalk]
+            );
+
+            let press_tick = total_ticks - lead;
+            let mut arrival_events = Vec::new();
+            for tick in 1..=total_ticks {
+                let confirm = tick == press_tick;
+                let evs = state.step(&world, &mut progress, None, confirm);
+                if tick == total_ticks {
+                    arrival_events = evs;
+                } else {
+                    assert!(
+                        evs.is_empty(),
+                        "unexpected mid-walk events on tick {tick}: {evs:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                arrival_events,
+                vec![
+                    OverworldEvent::ArrivedNode("m1".into()),
+                    OverworldEvent::EnterLevel("m1".into()),
+                ],
+                "lead={lead} ticks before arrival should auto-enter m1"
+            );
+            assert_eq!(state.confirm_buffer, 0);
+        }
+
+        // 2. Warp arrival: pressing confirm within buffer while walking to a Warp node warps on arrival.
+        let warp_ticks = walk_duration_ticks(&world, "m2", MapDir::Right);
+        let mut progress = WorldProgress::new(&world.id, "m2");
+        progress.unlock_all = true;
+        progress.seed_initial_reveals(&worlds);
+        let mut state = OverworldState::new(&world, "m2");
+        assert_eq!(
+            state.step(&world, &mut progress, Some(MapDir::Right), false),
+            vec![OverworldEvent::StartedWalk]
+        );
+        let press_tick = warp_ticks.saturating_sub(4);
+        let mut arrival_events = Vec::new();
+        for tick in 1..=warp_ticks {
+            let evs = state.step(&world, &mut progress, None, tick == press_tick);
+            if tick == warp_ticks {
+                arrival_events = evs;
+            }
+        }
+        assert_eq!(
+            arrival_events,
+            vec![
+                OverworldEvent::ArrivedNode("warp".into()),
+                OverworldEvent::Warp {
+                    target_world: "sub".into(),
+                    target_node: "entry".into(),
+                },
+            ]
+        );
+        assert_eq!(state.confirm_buffer, 0);
+    }
+
+    #[test]
+    fn early_mid_walk_confirm_expires_and_later_confirm_on_arrival_still_enters() {
+        let world = Arc::new(WorldMap::parse(sample_world_ron()).expect("valid world"));
+        let mut worlds = BTreeMap::new();
+        worlds.insert(world.id.clone(), world.clone());
+
+        let total_ticks = walk_duration_ticks(&world, "start", MapDir::Right);
+        let early_press_tick = total_ticks - usize::from(MAP_CONFIRM_BUFFER_TICKS) - 1;
+        assert!(early_press_tick >= 1);
+
+        let mut progress = WorldProgress::new(&world.id, "start");
+        progress.seed_initial_reveals(&worlds);
+        let mut state = OverworldState::new(&world, "start");
+        assert_eq!(
+            state.step(&world, &mut progress, Some(MapDir::Right), false),
+            vec![OverworldEvent::StartedWalk]
+        );
+
+        let mut arrival_events = Vec::new();
+        for tick in 1..=total_ticks {
+            let evs = state.step(&world, &mut progress, None, tick == early_press_tick);
+            if tick == total_ticks {
+                arrival_events = evs;
+            }
+        }
+        // Buffer expired before arrival -> arrives without entering.
+        assert_eq!(
+            arrival_events,
+            vec![OverworldEvent::ArrivedNode("m1".into())]
+        );
+        assert_eq!(state.current_node, "m1");
+        assert_eq!(state.confirm_buffer, 0);
+
+        // Pressing confirm again upon arrival enters cleanly (regression test).
+        let evs = state.step(&world, &mut progress, None, true);
+        assert_eq!(evs, vec![OverworldEvent::EnterLevel("m1".into())]);
+        assert_eq!(state.confirm_buffer, 0);
+    }
+
+    #[test]
+    fn confirm_on_junction_marker_clears_and_does_not_fire_after_starting_short_walk() {
+        // 1-tile edge takes only ceil(16*256 / 384) = 11 ticks (< MAP_CONFIRM_BUFFER_TICKS = 15),
+        // so a stale buffer from the Marker would wrongly fire on arrival unless cleared.
+        let short_ron = r#"
+        (
+            id: "short-world",
+            name: "Short",
+            start_node: "junction",
+            nodes: [
+                (id: "junction", x: 1, y: 1, kind: Marker),
+                (id: "lvl", x: 2, y: 1, kind: Level(level_id: "lvl")),
+            ],
+            edges: [
+                (id: "e0", from: "junction", to: "lvl", unlock: Always),
+            ],
+            rows: [
+                "....",
+                "....",
+                "....",
+            ],
+        )
+        "#;
+        let world = Arc::new(WorldMap::parse(short_ron).expect("valid short world"));
+        let mut worlds = BTreeMap::new();
+        worlds.insert(world.id.clone(), world.clone());
+
+        let walk_ticks = walk_duration_ticks(&world, "junction", MapDir::Right);
+        assert!(
+            walk_ticks < usize::from(MAP_CONFIRM_BUFFER_TICKS),
+            "walk ({walk_ticks} ticks) must be shorter than buffer to prove junction clearing"
+        );
+
+        let mut progress = WorldProgress::new(&world.id, "junction");
+        progress.seed_initial_reveals(&worlds);
+        let mut state = OverworldState::new(&world, "junction");
+
+        // Press confirm while idle on the Marker junction.
+        assert!(state.step(&world, &mut progress, None, true).is_empty());
+
+        // Start walking to the adjacent level on the next tick -> clears stale buffer.
+        assert_eq!(
+            state.step(&world, &mut progress, Some(MapDir::Right), false),
+            vec![OverworldEvent::StartedWalk]
+        );
+        assert_eq!(state.confirm_buffer, 0);
+
+        let mut arrival_events = Vec::new();
+        for tick in 1..=walk_ticks {
+            let evs = state.step(&world, &mut progress, None, false);
+            if tick == walk_ticks {
+                arrival_events = evs;
+            }
+        }
+        assert_eq!(
+            arrival_events,
+            vec![OverworldEvent::ArrivedNode("lvl".into())]
+        );
+    }
+
+    #[test]
+    fn confirm_pressed_during_path_reveal_does_not_trigger_prematurely() {
+        let world = Arc::new(WorldMap::parse(sample_world_ron()).expect("valid world"));
+        let mut worlds = BTreeMap::new();
+        worlds.insert(world.id.clone(), world.clone());
+
+        let mut progress = WorldProgress::new(&world.id, "m1");
+        progress.seed_initial_reveals(&worlds);
+        progress.record_level_clear("m1", "normal", &[false, false, false]);
+        let mut state = OverworldState::new(&world, "m1");
+        state.queue_new_reveals(&world, &mut progress);
+        assert_eq!(state.pending_reveals, vec!["e1".to_string()]);
+
+        // Spam confirm on every tick of the pending and active reveal cutscene.
+        let mut finished = false;
+        for _ in 0..240 {
+            let evs = state.step(&world, &mut progress, None, true);
+            assert!(
+                !evs.iter()
+                    .any(|e| matches!(e, OverworldEvent::EnterLevel(_))),
+                "confirm during path reveal must never enter level: {evs:?}"
+            );
+            if evs.contains(&OverworldEvent::RevealFinished("e1".into())) {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished, "reveal should finish");
+        assert_eq!(state.confirm_buffer, 0);
+
+        // Next idle tick with no confirm pressed must NOT auto-enter from buffered cutscene spam.
+        assert!(state.step(&world, &mut progress, None, false).is_empty());
+
+        // Explicit confirm after reveal finishes enters cleanly.
+        assert_eq!(
+            state.step(&world, &mut progress, None, true),
+            vec![OverworldEvent::EnterLevel("m1".into())]
+        );
     }
 }

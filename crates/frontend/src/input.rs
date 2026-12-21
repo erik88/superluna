@@ -76,6 +76,7 @@ pub(crate) fn map_gamepad_buttons(p: &PadAxes) -> Buttons {
 #[derive(Default)]
 pub(crate) struct GamepadFrame {
     pub(crate) buttons: Buttons,
+    pub(crate) confirm_pressed: bool,
     pub(crate) select_pressed: bool,
     pub(crate) start_pressed: bool,
     pub(crate) notice: Option<String>,
@@ -119,6 +120,9 @@ impl GamepadInput {
                 }
                 EventType::ButtonPressed(Button::Start, _) => {
                     frame.start_pressed = true;
+                }
+                EventType::ButtonPressed(Button::South | Button::East, _) => {
+                    frame.confirm_pressed = true;
                 }
                 _ => {}
             }
@@ -196,15 +200,26 @@ impl SelectTapTracker {
     }
 }
 
+pub(crate) fn pad_confirm_edge(
+    pad_buttons: Buttons,
+    prev_pad_buttons: Buttons,
+    pad_confirm_event: bool,
+    pad_start: bool,
+) -> bool {
+    let pad_jump_edge = pad_buttons.has(Buttons::JUMP) && !prev_pad_buttons.has(Buttons::JUMP);
+    pad_jump_edge || pad_confirm_event || pad_start
+}
+
 pub(crate) fn confirm_key_pressed(
     pad_buttons: Buttons,
     prev_pad_buttons: Buttons,
+    pad_confirm_event: bool,
     pad_start: bool,
 ) -> bool {
     let kb = is_key_pressed(KeyCode::Z)
         || is_key_pressed(KeyCode::Space)
         || is_key_pressed(KeyCode::Enter)
+        || is_key_pressed(KeyCode::KpEnter)
         || is_key_pressed(KeyCode::K);
-    let pad_jump_edge = pad_buttons.has(Buttons::JUMP) && !prev_pad_buttons.has(Buttons::JUMP);
-    kb || pad_jump_edge || pad_start
+    kb || pad_confirm_edge(pad_buttons, prev_pad_buttons, pad_confirm_event, pad_start)
 }

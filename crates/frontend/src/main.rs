@@ -45,7 +45,7 @@ use fx::{
 };
 use input::{GamepadInput, SelectAction, SelectTapTracker, confirm_key_pressed, read_buttons};
 #[cfg(test)]
-use input::{PadAxes, map_gamepad_buttons};
+use input::{PadAxes, map_gamepad_buttons, pad_confirm_edge};
 use macroquad::audio::load_sound_from_bytes;
 use macroquad::prelude::*;
 use overworld::{
@@ -159,6 +159,43 @@ impl FadeTransition {
 
     fn alpha(&self) -> f32 {
         (self.ticks as f32 / self.duration as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// Latches a single-frame overworld confirm press across display frames so high-refresh-rate
+/// renders (where `acc < dt` and the 60 Hz sim loop runs 0 times) never drop the press.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct MapConfirmLatch {
+    queued: bool,
+}
+
+impl MapConfirmLatch {
+    fn new() -> Self {
+        Self { queued: false }
+    }
+
+    fn clear(&mut self) {
+        self.queued = false;
+    }
+
+    /// Record a display-frame confirm edge while the overworld is active and not fading.
+    /// Clears any stale press when outside the overworld or during a screen fade.
+    fn observe_frame(&mut self, in_overworld: bool, fade_active: bool, confirm_edge: bool) {
+        if !in_overworld || fade_active {
+            self.queued = false;
+        } else if confirm_edge {
+            self.queued = true;
+        }
+    }
+
+    /// Consume the latched press on a 60 Hz overworld simulation tick.
+    fn take_for_tick(&mut self, fade_active: bool) -> bool {
+        if fade_active {
+            self.queued = false;
+            false
+        } else {
+            std::mem::take(&mut self.queued)
+        }
     }
 }
 
@@ -381,6 +418,7 @@ async fn main() {
 
     let dt = 1.0 / superluna_core::FPS as f64;
     let mut acc = 0.0;
+    let mut map_confirm_latch = MapConfirmLatch::new();
     loop {
         let now = get_time();
         let pad = gamepad.poll();
@@ -388,7 +426,12 @@ async fn main() {
             message = notice;
             message_until = now + 2.5;
         }
-        let confirm_edge = confirm_key_pressed(pad.buttons, prev_pad_buttons, pad.start_pressed);
+        let confirm_edge = confirm_key_pressed(
+            pad.buttons,
+            prev_pad_buttons,
+            pad.confirm_pressed,
+            pad.start_pressed,
+        );
         let pad_up_edge = pad.buttons.has(Buttons::UP) && !prev_pad_buttons.has(Buttons::UP);
         let pad_down_edge = pad.buttons.has(Buttons::DOWN) && !prev_pad_buttons.has(Buttons::DOWN);
         prev_pad_buttons = pad.buttons;
@@ -403,6 +446,7 @@ async fn main() {
         }
 
         if is_key_pressed(KeyCode::F2) {
+            map_confirm_latch.clear();
             match load_from_disk(cli.level_file.as_deref()) {
                 Ok((l, extra_id)) => {
                     loaded = l;
@@ -583,7 +627,13 @@ async fn main() {
         }
 
         // Fixed 60 Hz simulation, decoupled from the display rate.
-        let mut pending_map_confirm = matches!(mode, ScreenMode::Overworld) && confirm_edge;
+        // Latch overworld confirm presses across display frames so high-refresh-rate frames
+        // (where `acc < dt` and the 60 Hz loop runs 0 times) never drop an edge.
+        map_confirm_latch.observe_frame(
+            matches!(mode, ScreenMode::Overworld),
+            fade.is_active(),
+            confirm_edge,
+        );
         acc = (acc + get_frame_time() as f64).min(dt * 5.0);
         while acc >= dt {
             select_taps.tick();
@@ -594,6 +644,8 @@ async fn main() {
                         level_clear_recorded = false;
                         pause_menu.close();
                         select_taps.reset();
+                        map_confirm_latch.clear();
+                        overworld_state.clear_confirm_buffer();
                         sprint_fx.reset();
                         defeat_fx.reset(&game);
                         coin_fx.reset(&game);
@@ -610,6 +662,8 @@ async fn main() {
                     PendingTransition::ReturnToMap => {
                         pause_menu.close();
                         select_taps.reset();
+                        map_confirm_latch.clear();
+                        overworld_state.clear_confirm_buffer();
                         mode = ScreenMode::Overworld;
                         let wid = if loaded.worlds.contains_key(&overworld_state.world_id) {
                             overworld_state.world_id.clone()
@@ -625,6 +679,7 @@ async fn main() {
                         target_world,
                         target_node,
                     } => {
+                        map_confirm_latch.clear();
                         if let Some(w) = loaded.world(&target_world) {
                             progress.current_world = target_world.clone();
                             progress.current_node = target_node.clone();
@@ -646,11 +701,7 @@ async fn main() {
                         } else {
                             read_map_dir(pad.buttons)
                         };
-                        let confirm = if fade.is_active() {
-                            false
-                        } else {
-                            std::mem::take(&mut pending_map_confirm)
-                        };
+                        let confirm = map_confirm_latch.take_for_tick(fade.is_active());
                         let events = overworld_state.step(&w, &mut progress, dir, confirm);
                         for ev in events {
                             match ev {
@@ -722,6 +773,7 @@ async fn main() {
                     }
                 }
                 ScreenMode::Level { level_id } => {
+                    map_confirm_latch.clear();
                     if !pause_menu.open && !fade.is_active() {
                         let b = read_buttons().with(pad.buttons);
                         if game.state.status == Status::Playing {
@@ -1892,5 +1944,73 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn map_confirm_latch_preserves_press_across_zero_tick_render_frames() {
+        let loaded = load_embedded();
+        let world = loaded.world("sunlit-meadow").expect("sunlit-meadow exists");
+        let mut progress = WorldProgress::new(&world.id, "meadow-1");
+        progress.seed_initial_reveals(&loaded.worlds);
+        let mut state = OverworldState::new(&world, "meadow-1");
+
+        let dt = 1.0 / superluna_core::FPS as f64;
+        let render_dt = 1.0 / 144.0; // >60 Hz display: multiple render frames per 60 Hz sim tick
+        let mut acc = 0.0;
+        let mut latch = MapConfirmLatch::new();
+        let mut fade = FadeTransition::new();
+
+        // Display frame 1 (acc < dt -> 0 sim ticks): player taps confirm.
+        latch.observe_frame(true, fade.is_active(), true);
+        acc += render_dt;
+        assert!(acc < dt);
+        assert!(
+            latch.queued,
+            "confirm edge must remain latched across acc < dt"
+        );
+
+        // Display frame 2 (still acc < dt -> 0 sim ticks): confirm edge is now false.
+        latch.observe_frame(true, fade.is_active(), false);
+        acc += render_dt;
+        assert!(acc < dt);
+        assert!(
+            latch.queued,
+            "latch must survive additional zero-tick frames"
+        );
+
+        // Display frame 3 (acc >= dt -> 1 sim tick): confirm is delivered and enters meadow-1.
+        latch.observe_frame(true, fade.is_active(), false);
+        acc += render_dt;
+        assert!(acc >= dt);
+        let mut events = Vec::new();
+        while acc >= dt {
+            let confirm = latch.take_for_tick(fade.is_active());
+            events.extend(state.step(&world, &mut progress, None, confirm));
+            acc -= dt;
+        }
+        assert_eq!(events, vec![OverworldEvent::EnterLevel("meadow-1".into())]);
+        assert!(!latch.queued, "latch must be consumed after delivery");
+
+        // Stale presses during a screen fade or outside the overworld are discarded.
+        fade.start(PendingTransition::EnterLevel("meadow-1".into()));
+        latch.observe_frame(true, fade.is_active(), true);
+        assert!(!latch.queued);
+        latch.observe_frame(true, false, true);
+        assert!(latch.queued);
+        latch.observe_frame(false, false, false);
+        assert!(!latch.queued);
+
+        // Gamepad confirm edge catches both same-frame tap+release events and second-button
+        // presses while JUMP is already held.
+        assert!(pad_confirm_edge(Buttons::NONE, Buttons::NONE, true, false));
+        assert!(pad_confirm_edge(Buttons::JUMP, Buttons::JUMP, true, false));
+        assert!(!pad_confirm_edge(
+            Buttons::JUMP,
+            Buttons::JUMP,
+            false,
+            false
+        ));
+        assert!(pad_confirm_edge(Buttons::JUMP, Buttons::NONE, false, false));
+        assert!(pad_confirm_edge(Buttons::NONE, Buttons::NONE, false, true));
     }
 }

@@ -20,10 +20,10 @@ pub use sim::{
 };
 pub use superluna_script_api::{self as script_api, SUB, TILE_PX};
 pub use world::{
-    LevelProgress, MAP_REVEAL_SPEED_SUB, MAP_WALK_SPEED_SUB, MapDir, MapEdge, MapNode, MapWalk,
-    NodeKind, OverworldEvent, OverworldState, OverworldTile, PathReveal, PathStyle,
-    UnlockCondition, WorldFile, WorldMap, WorldProgress, WorldTheme, polyline_length_sub,
-    sample_polyline_sub, validate_worlds,
+    LevelProgress, MAP_CONFIRM_BUFFER_TICKS, MAP_REVEAL_SPEED_SUB, MAP_WALK_SPEED_SUB, MapDir,
+    MapEdge, MapNode, MapWalk, NodeKind, OverworldEvent, OverworldState, OverworldTile, PathReveal,
+    PathStyle, UnlockCondition, WorldFile, WorldMap, WorldProgress, WorldTheme,
+    polyline_length_sub, sample_polyline_sub, validate_worlds,
 };
 
 /// Sub-pixel units per tile.
