@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKin
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::SystemTime;
 use superluna_core::{
     EntityDef, EntityPath, PathMode, SemiSolid, SemiSolidSlope, SlopeGrade, SlopeKind, SlopeRun,
     TILE_PX, WorldTheme,
@@ -218,34 +219,40 @@ impl EditorApp {
         }
 
         let tmp_arg = tmp_path.to_string_lossy().to_string();
-        let spawn_result = if let Some(bin) = find_frontend_binary(&self.repo_root) {
-            Command::new(&bin)
-                .current_dir(&self.repo_root)
-                .arg("--level-file")
-                .arg(&tmp_arg)
-                .spawn()
-        } else {
-            Command::new("cargo")
-                .current_dir(&self.repo_root)
-                .args([
-                    "run",
-                    "--release",
-                    "-p",
-                    "superluna-frontend",
-                    "--",
-                    "--level-file",
-                    &tmp_arg,
-                ])
-                .spawn()
-        };
+        let (spawn_result, built_via_cargo) =
+            if let Some(bin) = find_frontend_binary(&self.repo_root) {
+                (
+                    Command::new(&bin)
+                        .current_dir(&self.repo_root)
+                        .arg("--level-file")
+                        .arg(&tmp_arg)
+                        .spawn(),
+                    false,
+                )
+            } else {
+                let mut cmd = Command::new("cargo");
+                cmd.current_dir(&self.repo_root).arg("run");
+                if !cfg!(debug_assertions) {
+                    cmd.arg("--release");
+                }
+                cmd.args(["-p", "superluna-frontend", "--", "--level-file", &tmp_arg]);
+                (cmd.spawn(), true)
+            };
 
         match spawn_result {
             Ok(child) => {
                 self.playtest_child = Some(child);
-                self.status_message = Some(format!(
-                    "Launched playtest for '{}' (F2 in game reloads after F5)",
-                    self.level.name
-                ));
+                self.status_message = Some(if built_via_cargo {
+                    format!(
+                        "Building & launching playtest for '{}' (F2 in game reloads after F5)",
+                        self.level.name
+                    )
+                } else {
+                    format!(
+                        "Launched playtest for '{}' (F2 in game reloads after F5)",
+                        self.level.name
+                    )
+                });
             }
             Err(e) => {
                 self.status_message = Some(format!("Failed to launch playtest: {e}"));
@@ -1706,26 +1713,91 @@ fn load_initial_level(
 }
 
 fn find_frontend_binary(repo_root: &Path) -> Option<PathBuf> {
+    let cur = std::env::current_exe().ok();
+    find_frontend_binary_with_exe(repo_root, cur.as_deref())
+}
+
+fn find_frontend_binary_with_exe(repo_root: &Path, current_exe: Option<&Path>) -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
         "superluna.exe"
     } else {
         "superluna"
     };
-    if let Ok(cur) = std::env::current_exe()
+    let latest_source = latest_frontend_source_mtime(repo_root);
+    let is_fresh = |candidate: &Path| -> bool {
+        if !candidate.is_file() {
+            return false;
+        }
+        let Some(src_mtime) = latest_source else {
+            return true;
+        };
+        std::fs::metadata(candidate)
+            .and_then(|m| m.modified())
+            .is_ok_and(|bin_mtime| bin_mtime >= src_mtime)
+    };
+
+    if let Some(cur) = current_exe
         && let Some(dir) = cur.parent()
     {
         let sibling = dir.join(exe_name);
-        if sibling.is_file() {
+        if is_fresh(&sibling) {
             return Some(sibling);
         }
     }
     for sub in ["target/release", "target/debug"] {
         let candidate = repo_root.join(sub).join(exe_name);
-        if candidate.is_file() {
+        if is_fresh(&candidate) {
             return Some(candidate);
         }
     }
     None
+}
+
+fn latest_frontend_source_mtime(repo_root: &Path) -> Option<SystemTime> {
+    if !repo_root.join("crates/frontend").is_dir() {
+        return None;
+    }
+    let mut latest: Option<SystemTime> = None;
+    record_mtime(&repo_root.join("Cargo.toml"), &mut latest);
+    for rel in [
+        "crates/frontend",
+        "crates/core",
+        "crates/script-api",
+        "crates/script-rhai",
+    ] {
+        visit_source_mtimes(&repo_root.join(rel), &mut latest);
+    }
+    latest
+}
+
+fn record_mtime(path: &Path, latest: &mut Option<SystemTime>) {
+    if let Ok(meta) = std::fs::metadata(path)
+        && let Ok(mtime) = meta.modified()
+    {
+        *latest = Some(match *latest {
+            Some(prev) => prev.max(mtime),
+            None => mtime,
+        });
+    }
+}
+
+fn visit_source_mtimes(dir: &Path, latest: &mut Option<SystemTime>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && (name.starts_with('.') || name == "target")
+        {
+            continue;
+        }
+        if path.is_dir() {
+            visit_source_mtimes(&path, latest);
+        } else {
+            record_mtime(&path, latest);
+        }
+    }
 }
 
 fn sanitize_id(raw: &str) -> String {
@@ -1763,4 +1835,105 @@ fn pretty_kind(kind: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, FileTimes};
+    use std::time::Duration;
+
+    fn make_temp_workspace(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "superluna-editor-test-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("crates/frontend/src")).unwrap();
+        fs::create_dir_all(dir.join("target/debug")).unwrap();
+        fs::create_dir_all(dir.join("target/release")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(dir.join("crates/frontend/src/main.rs"), "fn main() {}\n").unwrap();
+        dir
+    }
+
+    fn set_mtime(path: &Path, time: SystemTime) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(FileTimes::new().set_modified(time)).unwrap();
+    }
+
+    #[test]
+    fn find_frontend_binary_skips_stale_binaries() {
+        let root = make_temp_workspace("stale");
+        let exe_name = if cfg!(windows) {
+            "superluna.exe"
+        } else {
+            "superluna"
+        };
+        let now = SystemTime::now();
+        let older = now - Duration::from_secs(60);
+        let newer = now + Duration::from_secs(60);
+
+        let src = root.join("crates/frontend/src/main.rs");
+        set_mtime(&root.join("Cargo.toml"), older);
+        set_mtime(&src, now);
+
+        let debug_bin = root.join("target/debug").join(exe_name);
+        let release_bin = root.join("target/release").join(exe_name);
+        let editor_exe = root.join("target/debug/superluna-editor");
+        fs::write(&debug_bin, b"stale-debug").unwrap();
+        fs::write(&release_bin, b"stale-release").unwrap();
+        fs::write(&editor_exe, b"editor").unwrap();
+        set_mtime(&debug_bin, older);
+        set_mtime(&release_bin, older);
+
+        // Both prebuilt binaries are older than crates/frontend/src/main.rs -> reject both.
+        assert_eq!(
+            find_frontend_binary_with_exe(&root, Some(&editor_exe)),
+            None
+        );
+
+        // Once target/release/superluna is newer than sources, it is selected even if sibling is stale.
+        set_mtime(&release_bin, newer);
+        assert_eq!(
+            find_frontend_binary_with_exe(&root, Some(&editor_exe)),
+            Some(release_bin.clone())
+        );
+
+        // Once sibling target/debug/superluna is also fresh, sibling takes precedence.
+        set_mtime(&debug_bin, newer);
+        assert_eq!(
+            find_frontend_binary_with_exe(&root, Some(&editor_exe)),
+            Some(debug_bin)
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_frontend_binary_accepts_standalone_bundle_without_sources() {
+        let root = std::env::temp_dir().join(format!(
+            "superluna-editor-test-standalone-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let exe_name = if cfg!(windows) {
+            "superluna.exe"
+        } else {
+            "superluna"
+        };
+        let bin = root.join(exe_name);
+        let editor_exe = root.join("superluna-editor");
+        fs::write(&bin, b"standalone").unwrap();
+        fs::write(&editor_exe, b"editor").unwrap();
+
+        assert_eq!(
+            find_frontend_binary_with_exe(&root, Some(&editor_exe)),
+            Some(bin)
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

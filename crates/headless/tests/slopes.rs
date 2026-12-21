@@ -331,3 +331,169 @@ fn descending_slope_transitions_onto_intersecting_platform_bar() {
         "player should run smoothly onto and across the intersecting platform bar"
     );
 }
+
+#[test]
+fn enemies_patrol_full_sloped_semisolid_without_oscillating() {
+    let c = content();
+    // Sloped semi-solid mound: left 2:1 gentle slope (cols 4..8, rise 2), flat top (cols 8..11),
+    // right 45-deg steep slope (cols 11..13, rise 2), with real drop-offs at cols 3 and 13.
+    let mut g = make_game(
+        &c,
+        r#"legend: { 'w': "walker", 'r': "roller" },
+        semisolids: [
+            (x: 4, y: 3, w: 9, h: 4, style: "meadow", left_slope: Gentle(2), right_slope: Steep(2)),
+        ],"#,
+        &[
+            "....................",
+            "....................",
+            ".........w..........",
+            "....................",
+            "....................",
+            "....................",
+            ".P..................",
+            "####################",
+        ],
+    );
+    let mut min_x = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut turns = 0u32;
+    let mut prev_dir = -1i64;
+    for _ in 0..800 {
+        g.step(Buttons::NONE, &c.scripts);
+        let w = &g.state.entities[0];
+        let cx = (w.x + 7 * SUB).div_euclid(SUB);
+        let feet_y = (w.y + 14 * SUB).div_euclid(SUB);
+        min_x = min_x.min(cx);
+        max_x = max_x.max(cx);
+        assert!(
+            feet_y <= 5 * TILE_PX + 2,
+            "walker should stay on the sloped semi-solid instead of falling off (feet_y={feet_y})"
+        );
+        let dir = w.vars.get("dir").copied().unwrap_or(0);
+        if dir != prev_dir {
+            turns += 1;
+            prev_dir = dir;
+        }
+    }
+    // Must reach near the bottom of the left gentle slope (col 4) AND climb all the way back up,
+    // across the flat top, and down the right steep slope (col 12).
+    assert!(
+        min_x <= 4 * TILE_PX + 10,
+        "walker should descend to bottom of left gentle slope (min_x={min_x})"
+    );
+    assert!(
+        max_x >= 12 * TILE_PX + 4,
+        "walker should climb back up left slope and reach bottom of right steep slope (max_x={max_x})"
+    );
+    assert!(
+        turns <= 4,
+        "walker should only turn at the two ledge ends, not oscillate on slopes (turns={turns})"
+    );
+}
+
+#[test]
+fn enemies_traverse_solid_slopes_onto_flat_ground_and_respect_real_ledges() {
+    let c = content();
+    // Solid hill: flat ground cols 1..4 (wall at col 0), 2:1 gentle up cols 4..8 (rise 2),
+    // flat crest cols 8..10, 45-deg steep down cols 10..12 (rise 2), flat ground cols 12..15,
+    // then a 1-tile flat drop-off ledge at col 15 (floor drops from row 6 to row 7) plus an
+    // overhead platform at row 5 over the drop-off.
+    let mut g = make_game(
+        &c,
+        r#"legend: { 'w': "walker", 'r': "roller" },
+        slopes: [
+            (x: 4, y: 5, rise: 2, dir: 1, grade: Gentle),
+            (x: 10, y: 5, rise: 2, dir: -1, grade: Steep),
+        ],"#,
+        &[
+            "....................",
+            "....................",
+            "....................",
+            "........w...........",
+            "#.......##..........",
+            "#..r....##.....===..",
+            "###############...P.",
+            "####################",
+        ],
+    );
+    let mut w_min_x = i32::MAX;
+    let mut w_max_x = i32::MIN;
+    let mut w_turns = 0u32;
+    let mut w_prev_dir = -1i64;
+
+    let mut r_min_x = i32::MAX;
+    let mut r_max_x = i32::MIN;
+    let mut r_turns = 0u32;
+    let mut r_prev_dir = -1i64;
+
+    for _ in 0..900 {
+        g.step(Buttons::NONE, &c.scripts);
+        let w = g
+            .state
+            .entities
+            .iter()
+            .find(|e| e.kind == "walker")
+            .unwrap();
+        let w_cx = (w.x + 7 * SUB).div_euclid(SUB);
+        let w_feet_y = (w.y + 14 * SUB).div_euclid(SUB);
+        w_min_x = w_min_x.min(w_cx);
+        w_max_x = w_max_x.max(w_cx);
+        assert!(
+            w_feet_y <= 6 * TILE_PX + 1,
+            "walker must not step off the 1-tile ledge drop at col 15 (feet_y={w_feet_y}, cx={w_cx})"
+        );
+        let w_dir = w.vars.get("dir").copied().unwrap_or(0);
+        if w_dir != w_prev_dir {
+            w_turns += 1;
+            w_prev_dir = w_dir;
+        }
+
+        let r = g
+            .state
+            .entities
+            .iter()
+            .find(|e| e.kind == "roller")
+            .unwrap();
+        let r_cx = (r.x + 7 * SUB).div_euclid(SUB);
+        let r_feet_y = (r.y + 14 * SUB).div_euclid(SUB);
+        r_min_x = r_min_x.min(r_cx);
+        r_max_x = r_max_x.max(r_cx);
+        assert!(
+            r_feet_y <= 6 * TILE_PX + 1,
+            "roller must not step off the 1-tile ledge drop at col 15 (feet_y={r_feet_y}, cx={r_cx})"
+        );
+        let r_dir = r.vars.get("dir").copied().unwrap_or(0);
+        if r_dir != r_prev_dir {
+            r_turns += 1;
+            r_prev_dir = r_dir;
+        }
+    }
+
+    // Both enemies should traverse the entire range: left flat ground (col 1) <-> crest <-> right
+    // flat ground (col 14), turning only at the left wall (col 1) and right 1-tile ledge (col 15).
+    assert!(
+        w_min_x <= 2 * TILE_PX,
+        "walker should descend gentle slope onto left flat ground (w_min_x={w_min_x})"
+    );
+    assert!(
+        w_max_x >= 14 * TILE_PX,
+        "walker should climb gentle slope, descend steep slope, and reach right flat ground (w_max_x={w_max_x})"
+    );
+    assert!(
+        w_turns <= 4,
+        "walker should not oscillate on solid slopes (w_turns={w_turns})"
+    );
+
+    assert!(
+        r_min_x <= 2 * TILE_PX,
+        "roller should reach left wall on flat ground (r_min_x={r_min_x})"
+    );
+    assert!(
+        r_max_x >= 14 * TILE_PX,
+        "roller should climb gentle slope, descend steep slope, and reach right flat ground (r_max_x={r_max_x})"
+    );
+    assert!(
+        r_turns <= 4,
+        "roller should not oscillate on solid slopes (r_turns={r_turns})"
+    );
+}

@@ -1120,17 +1120,36 @@ impl WorldQuery for Level {
 
     fn floor_at(&self, px: i32, py: i32) -> bool {
         let (col, row) = (px.div_euclid(TILE_PX), py.div_euclid(TILE_PX));
-        if matches!(
-            self.tile(col, row),
-            Tile::Solid | Tile::Platform | Tile::Slope(_)
-        ) || self.semisolid_flag(col, row) != 0
-        {
+        if self.tile(col, row) == Tile::Solid {
             return true;
         }
-        // When walking downhill on a slope, a foot-ahead probe sits slightly above the next slope
-        // tile (1 row down); treat a continuing slope directly below as continuous floor, while
-        // keeping flat ledge drops false.
-        self.has_any_slope(col, row + 1)
+        // Check standable surfaces in `(col, row - 1..=row + 1)` against the probe height `py`.
+        // Across an enemy's half-width probe ahead of its foot center, a continuous 45-degree
+        // slope (solid or semi-solid, uphill or downhill, or transitioning to/from flush flat
+        // ground) shifts surface Y by at most ~10 px including sub-pixel rounding, whereas a real
+        // 1-tile ledge drop or 1-tile overhead platform is a full 16 px (`TILE`) away.
+        const MAX_SLOPE_STEP: i32 = 11 * SUB;
+        let lx = px.rem_euclid(TILE_PX) * SUB + SUB / 2;
+        let py_sub = py * SUB;
+        let mut found = false;
+        for r in (row - 1)..=(row + 1) {
+            self.for_each_surface_at(col, r, |surf| {
+                if found {
+                    return;
+                }
+                let sy = match surf {
+                    FloorSurface::Flat { .. } => r * TILE,
+                    FloorSurface::Slope { kind, .. } => r * TILE + kind.surface_offset(lx),
+                };
+                if (sy - py_sub).abs() <= MAX_SLOPE_STEP {
+                    found = true;
+                }
+            });
+            if found {
+                return true;
+            }
+        }
+        false
     }
 
     fn path_len(&self, entity_id: u32) -> i32 {

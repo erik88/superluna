@@ -1,24 +1,22 @@
 # replay v1
 level starlight-range
 seed 0
-inputs 12*RX 18*RJX 12*RX 72*RJX 6*RX 24*RJX 6*RX 6*RJX 6*RX 6*RJX 6*RX 36*RJX
-inputs 12*RX 24*RJX 12*RX 36*RJX 6*RX 36*RJX 6*RX 36*RJX 12*RX 6*RJX 6*RX 6*RJ
-inputs 6*R 6*RJ 18*RX 18*RJX 6*RX 6*RJX 6*RX 30*RJX 6*RX 6*RJX 6*RX 12*RJX
-inputs 6*RX 30*RJX 6*RX 12*RJX 6*RX 30*RJX 6*RX 36*RJX 6*RX 24*RJX 6*RX 84*RJX
-inputs 6*RX 48*RJX 12*RX
-check 60 2a71dd80e744e9fc
-check 120 9cf5efc6e53679f4
-check 180 80c3e16227259088
-check 240 51a4a884a8848d8d
-check 300 add4b14c9247cdde
-check 360 495ad84e0aef67bb
-check 420 96b0d34586742879
-check 480 cd25f00d05810a0a
-check 540 ac85dec17767c6bf
-check 600 43a62480fedabbc2
-check 660 568e65198032ccc9
-check 720 a493f514ec812a83
-check 780 e9cddbeb68648ff8
-check 840 7f3968ae5ea7455b
-check 852 03f9b93ba8c4cb41
-end won 852
+inputs 30*RX 30*RJX 6*RX 132*RJX 6*RX 18*RJX 6*RX 6*RJX 6*RX 42*RJX 12*RX 12*RJX
+inputs 6*RX 42*RJX 6*RX 6*RJX 6*RX 96*RJX 6*RX 66*RJX 24*RX 36*RJX 12*RX 6*RJX
+inputs 12*RX 6*RJX 6*RX 6*RJX 6*RX 42*RJX 12*RX 6*RJX 6*RX 24*RJX 12*RX 6*RJX
+inputs 18*RX 18*RJX 6*RX 6*RJX 18*RX
+check 60 d4bc3738def55f8c
+check 120 3b90aba10560f54c
+check 180 3e03036a740874ff
+check 240 3781587ff67cb3a6
+check 300 0acbb4fdf82dbdcc
+check 360 b746103e1524936a
+check 420 4bdeb1e8bf9c7aaa
+check 480 df7b0814cf12c843
+check 540 6f61bdfaf73a7b69
+check 600 379bc16fdac8d093
+check 660 4b65f02beffc5797
+check 720 18fdc5a2e23f5c84
+check 780 83f190cbfc0580ec
+check 828 be54cf9834591de2
+end won 828

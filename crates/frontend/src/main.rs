@@ -3653,7 +3653,14 @@ fn load_embedded() -> Loaded {
 /// level with the same `id`) and return its parsed `id`.
 #[cfg(not(target_arch = "wasm32"))]
 fn load_from_disk(extra_level_file: Option<&str>) -> Result<(Loaded, Option<String>), String> {
-    let dir = std::path::Path::new("content");
+    load_from_dir(std::path::Path::new("content"), extra_level_file)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_from_dir(
+    dir: &std::path::Path,
+    extra_level_file: Option<&str>,
+) -> Result<(Loaded, Option<String>), String> {
     let read = |p: std::path::PathBuf| {
         std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))
     };
@@ -3673,37 +3680,111 @@ fn load_from_disk(extra_level_file: Option<&str>) -> Result<(Loaded, Option<Stri
             read(p.clone())?,
         ));
     }
-    let mut levels = Vec::new();
-    for p in read_dir_ext("levels", "ron")? {
-        levels.push(read(p)?);
-    }
     let entities_ron = read(dir.join("entities.ron"))?;
-    let mut extra_id = None;
-    if let Some(extra_path) = extra_level_file {
-        let extra_ron = read(std::path::PathBuf::from(extra_path))?;
-        let parsed = Level::parse(&extra_ron, &entities_ron).map_err(|e| e.to_string())?;
-        extra_id = Some(parsed.id);
-        levels.push(extra_ron);
-    }
+    let feel_ron = read(dir.join("feel.ron"))?;
     let mut worlds = Vec::new();
     if dir.join("worlds").is_dir() {
         for p in read_dir_ext("worlds", "ron")? {
             worlds.push(read(p)?);
         }
     }
-    let loaded = build(
-        &read(dir.join("feel.ron"))?,
-        &entities_ron,
-        &levels,
-        &worlds,
-        &scripts,
-    )?;
-    Ok((loaded, extra_id))
+
+    if let Some(extra_path) = extra_level_file {
+        // Playtest mode: validate the target level strictly, but tolerate unrelated WIP/broken
+        // files in `content/levels/` or world cross-reference mismatches so F5 never silently
+        // drops back to the world map.
+        let extra_ron = read(std::path::PathBuf::from(extra_path))?;
+        let extra_level = Level::parse(&extra_ron, &entities_ron).map_err(|e| e.to_string())?;
+        let extra_id = extra_level.id.clone();
+
+        let mut backend = RhaiBackend::new();
+        for (id, src) in &scripts {
+            backend.load(id, src)?;
+        }
+        let mut level_map = BTreeMap::new();
+        for p in read_dir_ext("levels", "ron")? {
+            match read(p.clone()).and_then(|src| {
+                Level::parse(&src, &entities_ron).map_err(|e| format!("{}: {e}", p.display()))
+            }) {
+                Ok(lvl) => {
+                    level_map.insert(lvl.id.clone(), Arc::new(lvl));
+                }
+                Err(err) => {
+                    eprintln!("superluna: skipping invalid level during playtest ({err})");
+                }
+            }
+        }
+        level_map.insert(extra_id.clone(), Arc::new(extra_level));
+
+        let mut world_map = BTreeMap::new();
+        for src in &worlds {
+            let world = WorldMap::parse(src).map_err(|e| e.to_string())?;
+            world_map.insert(world.id.clone(), Arc::new(world));
+        }
+        if !world_map.is_empty()
+            && let Err(errs) = validate_worlds(&world_map, &level_map)
+        {
+            eprintln!(
+                "superluna: ignoring world validation warning during playtest: {}",
+                errs.join("; ")
+            );
+        }
+        let loaded = Loaded {
+            feel: Arc::new(Feel::from_ron(&feel_ron)?),
+            levels: level_map,
+            worlds: world_map,
+            scripts: backend,
+        };
+        return Ok((loaded, Some(extra_id)));
+    }
+
+    let mut levels = Vec::new();
+    for p in read_dir_ext("levels", "ron")? {
+        levels.push(read(p)?);
+    }
+    let loaded = build(&feel_ron, &entities_ron, &levels, &worlds, &scripts)?;
+    Ok((loaded, None))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_startup_content(dir: &std::path::Path, cli: &CliOptions) -> (Loaded, Option<String>) {
+    match load_from_dir(dir, cli.level_file.as_deref()) {
+        Ok(res) => res,
+        Err(err) => {
+            eprintln!(
+                "superluna: failed to load content from disk ({err}); falling back to embedded content"
+            );
+            let mut loaded = load_embedded();
+            let extra_id = cli.level_file.as_deref().and_then(|extra_path| {
+                match std::fs::read_to_string(extra_path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|src| {
+                        Level::parse(&src, embedded::ENTITIES).map_err(|e| e.to_string())
+                    }) {
+                    Ok(lvl) => {
+                        let id = lvl.id.clone();
+                        loaded.levels.insert(id.clone(), Arc::new(lvl));
+                        Some(id)
+                    }
+                    Err(e) => {
+                        eprintln!("superluna: failed to load --level-file '{extra_path}': {e}");
+                        None
+                    }
+                }
+            });
+            (loaded, extra_id)
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 fn load_from_disk(_extra_level_file: Option<&str>) -> Result<(Loaded, Option<String>), String> {
     Err("no file access on the web".into())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_startup_content(_dir: &std::path::Path, _cli: &CliOptions) -> (Loaded, Option<String>) {
+    (load_embedded(), None)
 }
 
 fn read_buttons() -> Buttons {
@@ -5369,24 +5450,35 @@ struct CliOptions {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn parse_cli_options() -> CliOptions {
+fn parse_cli_args(args: impl IntoIterator<Item = String>) -> CliOptions {
     let mut opt = CliOptions::default();
-    let mut it = std::env::args().skip(1);
+    let mut it = args.into_iter();
     while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--level" => {
-                opt.start_level = it.next();
+        if let Some(val) = arg.strip_prefix("--level=") {
+            opt.start_level = Some(val.to_string());
+        } else if let Some(val) = arg.strip_prefix("--level-file=") {
+            opt.level_file = Some(val.to_string());
+        } else {
+            match arg.as_str() {
+                "--level" => {
+                    opt.start_level = it.next();
+                }
+                "--level-file" => {
+                    opt.level_file = it.next();
+                }
+                "--unlock-all" => {
+                    opt.unlock_all = true;
+                }
+                _ => {}
             }
-            "--level-file" => {
-                opt.level_file = it.next();
-            }
-            "--unlock-all" => {
-                opt.unlock_all = true;
-            }
-            _ => {}
         }
     }
     opt
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_cli_options() -> CliOptions {
+    parse_cli_args(std::env::args().skip(1))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -5415,11 +5507,36 @@ fn play_sfx(sfx: Option<&Sound>, muted: bool, volume: f32) {
     }
 }
 
+fn select_initial_mode(
+    loaded: &Loaded,
+    extra_level_id: Option<String>,
+    start_level: Option<String>,
+) -> (ScreenMode, String) {
+    let requested_level = extra_level_id.or(start_level);
+    if let Some(lvl_id) = requested_level
+        && loaded.levels.contains_key(&lvl_id)
+    {
+        (
+            ScreenMode::Level {
+                level_id: lvl_id.clone(),
+            },
+            lvl_id,
+        )
+    } else {
+        let fallback = loaded
+            .levels
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "meadow-1".to_string());
+        (ScreenMode::Overworld, fallback)
+    }
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
     let cli = parse_cli_options();
-    let (mut loaded, extra_level_id) =
-        load_from_disk(cli.level_file.as_deref()).unwrap_or_else(|_| (load_embedded(), None));
+    let (mut loaded, extra_level_id) = load_startup_content(std::path::Path::new("content"), &cli);
     let mut art = Art::load();
     let mut world_caches = build_world_caches(&loaded.worlds);
 
@@ -5445,25 +5562,8 @@ async fn main() {
         Game::new(level, l.feel.clone(), 0, &l.scripts)
     };
 
-    let requested_level = extra_level_id.or(cli.start_level);
-    let (mut mode, initial_level_id) = if let Some(lvl_id) = requested_level
-        && loaded.levels.contains_key(&lvl_id)
-    {
-        (
-            ScreenMode::Level {
-                level_id: lvl_id.clone(),
-            },
-            lvl_id,
-        )
-    } else {
-        let fallback = loaded
-            .levels
-            .keys()
-            .next()
-            .cloned()
-            .unwrap_or_else(|| "meadow-1".to_string());
-        (ScreenMode::Overworld, fallback)
-    };
+    let (mut mode, initial_level_id) =
+        select_initial_mode(&loaded, extra_level_id, cli.start_level);
 
     let mut game = make_game(&loaded, &initial_level_id);
     let mut level_clear_recorded = false;
@@ -6974,5 +7074,97 @@ mod tests {
         fade.force_return_to_map();
         assert!(fade.alpha() >= alpha_before);
         assert!(fade.is_fading_out());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn parse_cli_args_supports_space_and_equals_forms() {
+        let opt = parse_cli_args([
+            "--level-file".to_string(),
+            "/tmp/playtest.ron".to_string(),
+            "--unlock-all".to_string(),
+        ]);
+        assert_eq!(opt.level_file.as_deref(), Some("/tmp/playtest.ron"));
+        assert!(opt.unlock_all);
+
+        let opt_eq = parse_cli_args([
+            "--level=meadow-1".to_string(),
+            "--level-file=/tmp/other.ron".to_string(),
+        ]);
+        assert_eq!(opt_eq.start_level.as_deref(), Some("meadow-1"));
+        assert_eq!(opt_eq.level_file.as_deref(), Some("/tmp/other.ron"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn level_file_enters_level_even_when_content_dir_is_missing_or_has_broken_wip_level() {
+        let base = std::env::temp_dir().join(format!(
+            "superluna-frontend-playtest-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let playtest_ron = concat!(
+            "(\n",
+            "    id: \"custom-playtest\",\n",
+            "    name: \"Custom Playtest\",\n",
+            "    rows: [\n",
+            "        \"................\",\n",
+            "        \"................\",\n",
+            "        \"..P..........G..\",\n",
+            "        \"################\",\n",
+            "    ],\n",
+            ")\n",
+        );
+        let playtest_path = base.join("playtest.ron");
+        std::fs::write(&playtest_path, playtest_ron).unwrap();
+
+        // 1. Missing content dir: falls back to embedded content but STILL loads --level-file
+        //    and starts directly in ScreenMode::Level instead of the world map.
+        let cli = CliOptions {
+            start_level: None,
+            level_file: Some(playtest_path.to_string_lossy().to_string()),
+            unlock_all: false,
+        };
+        let (loaded, extra_id) = load_startup_content(&base.join("nonexistent-content"), &cli);
+        assert_eq!(extra_id.as_deref(), Some("custom-playtest"));
+        let (mode, level_id) = select_initial_mode(&loaded, extra_id, cli.start_level.clone());
+        assert_eq!(level_id, "custom-playtest");
+        assert!(
+            matches!(mode, ScreenMode::Level { ref level_id } if level_id == "custom-playtest")
+        );
+
+        // 2. Content dir with an unrelated broken WIP level file in content/levels/ and a
+        //    world referencing a missing level: --level-file still loads and enters the level.
+        let content_dir = base.join("content");
+        std::fs::create_dir_all(content_dir.join("levels")).unwrap();
+        std::fs::create_dir_all(content_dir.join("scripts")).unwrap();
+        std::fs::create_dir_all(content_dir.join("worlds")).unwrap();
+        std::fs::write(content_dir.join("entities.ron"), embedded::ENTITIES).unwrap();
+        std::fs::write(content_dir.join("feel.ron"), embedded::FEEL).unwrap();
+        for (id, src) in embedded::SCRIPTS {
+            std::fs::write(content_dir.join("scripts").join(format!("{id}.rhai")), src).unwrap();
+        }
+        std::fs::write(
+            content_dir.join("levels/broken-wip.ron"),
+            "this is not valid ron",
+        )
+        .unwrap();
+        std::fs::write(
+            content_dir.join("worlds/01-sunlit-meadow.ron"),
+            embedded::WORLDS[0],
+        )
+        .unwrap();
+
+        let (loaded2, extra_id2) = load_startup_content(&content_dir, &cli);
+        assert_eq!(extra_id2.as_deref(), Some("custom-playtest"));
+        let (mode2, level_id2) = select_initial_mode(&loaded2, extra_id2, cli.start_level);
+        assert_eq!(level_id2, "custom-playtest");
+        assert!(
+            matches!(mode2, ScreenMode::Level { ref level_id } if level_id == "custom-playtest")
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

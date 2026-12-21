@@ -7,16 +7,16 @@ inputs 12*RX 12*RJX 6*RX 30*RJX 6*RX 6*RJX 6*RX 12*RJX 6*RX 18*RJX 24*RX 30*RJX
 inputs 12*RX 60*RJX 6*RX 30*RJX 12*RX 12*RJX 6*RX 6*RJX 6*RX 6*RJX 6*RX 12*RJX
 inputs 6*RX 6*RJX 6*RX 6*RJX 6*RX 12*RJX 4*L
 check 60 548ccabc97755299
-check 120 c4e1983f968b1172
-check 180 1ca97b65fc877119
-check 240 57cdbec9d43b6a8c
-check 300 63c25d989ceba552
-check 360 cfd543c26f77ad35
-check 420 e22cc69a5763708f
-check 480 72152ba96728d26f
-check 540 d785a57d3534144c
-check 600 ab69ec18f629e092
-check 660 87f83ce128a75f85
-check 720 4467d2c1dae019a0
-check 724 823ca55c901e18ed
+check 120 8292dc6a8a797aed
+check 180 5c5a4f9cb231dc61
+check 240 ace2d0791e9504eb
+check 300 1de9403a7e426b7a
+check 360 e2febc9b6ebd8afa
+check 420 3f5b25af91bbe3bd
+check 480 03f3772ba141277b
+check 540 ffcc6be85d4ff6a9
+check 600 fa5b1b44b4282189
+check 660 d8029695ecaba0bd
+check 720 7d58783a0de4d32f
+check 724 a140cdf1a30eea84
 end won 724
