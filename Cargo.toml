@@ -31,3 +31,7 @@ debug = false
 
 [profile.release]
 debug = 1
+
+# Keep the native mixer sample-continuous across loop boundaries.
+[patch.crates-io]
+quad-snd = { path = "vendor/quad-snd" }

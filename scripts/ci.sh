@@ -12,6 +12,7 @@ step "lint"
 cargo clippy --workspace --all-targets -- -D warnings
 
 step "tests (unit + feel spec)"
+cargo test -p quad-snd --lib --quiet
 cargo test --workspace --quiet
 
 step "replays"
