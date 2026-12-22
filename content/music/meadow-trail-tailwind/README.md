@@ -1,6 +1,6 @@
 # Meadow Trail — Tailwind
 
-A looping 32-bar game cue in B♭ major, in 2/4 at 540 ms per quarter note (about 111.11 BPM). This is the version with matching flute scoops at 21.60 and 23.76 seconds.
+A looping 48-bar game cue in B♭ major, in 2/4 at 540 ms per quarter note (about 111.11 BPM). Section C starts at 34.56 seconds after a descending bass pickup.
 
 ## Add it to the game
 
@@ -8,11 +8,11 @@ Use **Meadow Trail - Tailwind.ogg** for a compact asset or **Meadow Trail - Tail
 
 | Setting | Value |
 | --- | --- |
-| Duration | 34.56 seconds |
+| Duration | 51.84 seconds |
 | Audio | Stereo, 48,000 Hz |
 | Loop start | Frame 0 |
-| Loop end, exclusive | Frame 1,658,880 |
-| Last frame, inclusive | Frame 1,658,879 |
+| Loop end, exclusive | Frame 2,488,320 |
+| Last frame, inclusive | Frame 2,488,319 |
 
 The Ogg Vorbis file has LOOPSTART, LOOPLENGTH and LOOPEND tags. If the engine ignores them, set the loop manually. Frame numbers above assume 48 kHz. If the engine resamples, loop the whole clip or use the duration in seconds. Play the end into the opening twice to check that the importer preserved the timing. Avoid adding silence, fades or another crossfade.
 
@@ -20,12 +20,12 @@ The Ogg Vorbis file has LOOPSTART, LOOPLENGTH and LOOPEND tags. If the engine ig
 
 **Meadow Trail - Tailwind.spc** contains the SPC700 playback program, note sequence, nine BRR instrument samples and initial DSP settings. Any compatible SNES SPC player or emulator can play it. No soundfont, ROM, MIDI file or external samples are required. The MIDI is an editable General MIDI arrangement. Its timbres depend on the receiving synthesizer.
 
-For direct SPC playback, let the program repeat internally. Disable the player's automatic timeout or fade for continuous music. Its 104-second playback tag and 3-second fade are player hints. The musical cycle is 34.56 seconds. Restarting the emulator every cycle resets the echo.
+For direct SPC playback, let the program repeat internally. Disable the player's automatic timeout or fade for continuous music. Its 156-second playback tag and 3-second fade are player hints. The musical cycle is 51.84 seconds. Restarting the emulator every cycle resets the echo.
 
 For a quick audition with FFmpeg's libgme support, run this in the extracted folder.
 
 ```sh
-ffplay -nodisp -autoexit -t 34.56 "Meadow Trail - Tailwind.spc"
+ffplay -nodisp -autoexit -t 51.84 "Meadow Trail - Tailwind.spc"
 ```
 
 This plays the startup pass. The exported game loop uses the next pass to retain the echo from the ending.
@@ -67,7 +67,7 @@ For a small source-control footprint, keep this README, requirements.txt, render
 
 Edit `compose.py` and run `python render.py --rebuild`. The default command always reads the original SPC. The rebuild flag uses the newly generated one. MIDI edits are independent of this workflow.
 
-The Python score uses zero-based bars, with eight sixteenth-note positions per row. A dash holds the previous note and a dot means rest. The score starts in `tune` and `chart`, with overrides for the repeats and fourth pass before `flute_curve`. The `ornament` calls set pitch scoops. The `sample` calls create the instrument bank. The melody from the voice memo is written as notes, so the recording is unnecessary. The renderer is specific to this cue's tempo and 32-bar form. If changing either, update its frame count and timing checks too.
+The Python score uses zero-based bars, with eight sixteenth-note positions per row. A dash holds the previous note and a dot means rest. The score starts in `tune` and `chart`, with overrides for the repeats and fourth pass before `flute_curve`. The `ornament` calls set pitch scoops. The `sample` calls create the instrument bank. The melody from the voice memo is written as notes, so the recording is unnecessary. The renderer is specific to this cue's tempo and 48-bar form. If changing either, update its frame count and timing checks too.
 
 ## Reference render and verification
 

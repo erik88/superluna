@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 TITLE = "Meadow Trail - Tailwind"
 OUTPUT = HERE / "build"
 RATE = 32000
-FRAMES = 32 * 72 * 480  # 32 bars, 72 ticks per bar, 15 ms per tick
+FRAMES = 48 * 72 * 480  # 48 bars, 72 ticks per bar, 15 ms per tick
 OUT_RATE = 48000
 
 
@@ -24,7 +24,7 @@ def ffmpeg(*args):
 
 def render(spc, wav):
     # Decode past the second loop so we can sample the echo on both sides.
-    raw = ffmpeg("-sample_rate", str(RATE), "-i", str(spc), "-t", "80",
+    raw = ffmpeg("-sample_rate", str(RATE), "-i", str(spc), "-t", str(2 * FRAMES / RATE + 1),
                  "-ac", "2", "-f", "s16le", "-")
     x = np.frombuffer(raw, "<i2").reshape(-1, 2).astype(float) / 32768
     if len(x) < 2 * FRAMES + 32:
@@ -42,7 +42,7 @@ def render(spc, wav):
     cycle[:r] = join[r:]
     y = signal.resample_poly(cycle, 3, 2, axis=0, padtype="wrap",
                              window=("kaiser", 9.4))
-    if len(y) != 1658880 or np.max(abs(y)) == 0:
+    if len(y) != FRAMES * OUT_RATE // RATE or np.max(abs(y)) == 0:
         raise SystemExit("Unexpected loop length or empty audio.")
     y *= 0.9234732 / np.max(abs(y))
 
@@ -75,7 +75,7 @@ def check(paths):
             def decode(p):
                 return ffmpeg("-i", str(p), "-f", "f32le", "-")
             decoded = decode(path)
-            same = len(decoded) == 1658880 * 2 * 4 and decoded == decode(reference)
+            same = len(decoded) == FRAMES * OUT_RATE // RATE * 2 * 4 and decoded == decode(reference)
             kind = "decoded audio"
         else:
             same = path.read_bytes() == reference.read_bytes()

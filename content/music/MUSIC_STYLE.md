@@ -1,6 +1,6 @@
 # Meadow Trail · Game music style guide
 
-**Reference cue — Tailwind**  ·  B♭ major  ·  2/4  ·  111.11 BPM  ·  32 bars  ·  34.56 seconds
+**Reference cue — Tailwind**  ·  B♭ major  ·  2/4  ·  111.11 BPM  ·  48 bars  ·  51.84 seconds
 
 Aim for the feeling of setting out across a sunny field. The bass keeps a walking pace while the flute skips ahead of it. The ragtime bounce comes from that contrast. Keep enough space between phrases to hear footsteps and jumps.
 
@@ -38,6 +38,8 @@ The flute scoops up 1.2 semitones into F5 in 75 ms. The two late B phrases use t
 | 0:00 | State the hook over B♭ → Gm → Cm → F7, one bar each. Give the second pass a higher answer and repeat the original on the third. |
 | 0:12.96 | Keep the opening gesture. Play two beats per bar, **B♭ B♭ / G G / Cm F / B♭ B♭7**. The B natural in G major leads to C. Add one marimba attack per bar, growing from one to four. |
 | 0:17.28 | Open B in E♭ with four two-bar phrases. Let the marimba fill the early rests. As it gets busier, shorten the flute notes too. |
-| 0:25.92 | Bring the hook back with active marimba fills. In the last two bars, let both instruments share a rhythm. The flute’s F–A–C pickup lands on the opening D when the loop repeats. |
+| 0:25.92 | Bring the hook back with active marimba fills. Walk the bass down through B♭, A and A♭ into G. |
+| 0:34.56 | C alternates rising flute arpeggios with short turns over G7–Cm and F7–B♭. Repeat with a higher A♭ and resolve G7 to Cm again. |
+| 0:47.52 | Play C–E–G and B♭–A–G in 3+3+2 groups over C7. Straighten out to A–B♭–C over F7. The marimba picks up F–A–C into the opening D. |
 
 **For the next level**, keep the band and write a new hook. Try moving the scoop to a different beat or trading a rising answer for a falling one. Play two loops with game sounds on. If the tune gets buried, thin the piano or marimba first.

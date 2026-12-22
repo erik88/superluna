@@ -14,7 +14,7 @@ root = Path(__file__).resolve().parent / 'build'
 root.mkdir(exist_ok=True)
 name='Meadow Trail - Tailwind'
 rate=32000
-bars=32
+bars=48
 N=34560*bars
 length=72*bars
 rng=np.random.default_rng(7461)
@@ -27,7 +27,7 @@ def put(track,inst,b,j,n,d,v=1):
     start=clock(b*8+j)
     events.append((track,inst,start,note(n),min(length-1,clock(b*8+j+d))-start,v))
 
-# 32 bars of 2/4, two strains and reprise
+# Opening, B and reprise
 tune=[
 'D5 - . F5 - - D5 Bb4',  'G4 - - - . Bb4 D5 -',
 'Eb5 - . G5 - - Eb5 C5', 'F5 - - - . . A4 C5',
@@ -46,11 +46,21 @@ None,                    'C5 - - A4 - . G4 A4',
 'D5 - . F5 - - D5 Bb4',  'G4 - - - . Bb4 D5 -',
 'Eb5 - . G5 - - Eb5 C5', 'F5 - - - . . A4 C5',
 'D5 - F5 - . G5 - Bb5',  'F5 - D5 - . B4 D5 -',
-'Eb5 - C5 - . A4 - C5',  'Bb4 - - - . F4 A4 C5']
+'Eb5 - C5 - . A4 - C5',  'Bb4 - - - . . . .']
 # Begin the cadence with the same phrase and attack as the opening.
 tune[12]=tune[0]
-# The mallets and flute pass a five-note upbeat across the bar line.
 
+# C. Walk down into G7 from the reprise and again halfway through C.
+tune.extend([
+'G4 - - B4 - - D5 -',   'F5 - - Eb5 - - D5 -',
+'F5 - Eb5 - D5 F5 - Eb5', '. . . . . . . .',
+'F4 - - A4 - - C5 -',   'Eb5 - - D5 - - C5 -',
+'Eb5 - D5 - C5 Eb5 - D5', '. . . . . . . .',
+'G4 - - B4 - - D5 -',   'Ab5 - - G5 - - D5 -',
+'F5 - Eb5 - D5 F5 - Eb5', '. . . . . . . .',
+'C5 - - E5 - - G5 -',   'Bb5 - - A5 - - G5 -',
+'A5 - - - Bb5 - - -',   'C6 - - - - . . .',
+])
 assert len(tune)==bars
 def line(track,inst,b,s,v=1):
     a=s.split()
@@ -83,12 +93,35 @@ for b,(part,dynamic) in enumerate([
     # Shift the accents to fit the new flute rhythm and back off into the pickup.
     ('. Bb4 . . Eb5 . Bb4 .',1.01),
     ('. D5 . . G4 . . F4',1.00),
-    # Share all eight flute attacks. Open to a sixth on the tonic,
-    # then climb through the F chord into the solo flute's first note.
+    # Share the flute attacks. Open to a sixth on the tonic,
+    # then leave room for the descending bass pickup.
     ('C5 - G4 - . F4 - A4',1.06),
-    ('D4 - - - . C4 F4 A4',1.05),
+    ('D4 - - - . . . .',1.05),
 ],24):
     line(5,'mallet',b,part,dynamic)
+# Anticipate the downbeat by one sixteenth and hold through the bar line.
+turn_ends={clock(b*8+7) for b in (34,38,42)}
+events=[(ch,ins,t,n,38 if ch==0 and t in turn_ends else ln,v)
+        for ch,ins,t,n,ln,v in events]
+for b,part in {
+32:'. . D4 . . F4 . .', 33:'. . B3 . . D4 . .',
+35:'. . . G4 C5 - . .',36:'. . C4 . . Eb4 . .',
+37:'. . A3 . . C4 . .',39:'. . . F4 Bb4 - F4 D4',
+40:'. . D4 . . F4 . .',41:'. . F4 . . B4 . .',
+42:'. G4 . Eb4 - . Bb3 .',
+45:'. . E4 . . G4 . .',46:'F5 - . . G5 - . .',
+47:'A5 - - . . F4 A4 C5',
+}.items():
+    line(5,'mallet',b,part,{35:.75,39:1.05,42:.86}.get(b,.92))
+# Answer in two rising pairs, then settle under the returning flute.
+for j,n,d,v in [
+    (0,'C4',1.45,1.30),(2,'G4',.78,1.12),(3,'Eb4',1.55,1.34),
+    (5,'Bb4',1.32,1.42),(7,'G4',.79,1.08),
+]:
+    put(5,'mallet',43,j,n,d,v)
+put(5,'mallet',44,0,'C5',1.32,1.20)
+put(5,'mallet',44,2,'G4',.78,1.04)
+put(5,'mallet',44,3,'Bb4',.89,.94)
 # Let the mallet speak one 15 ms tick behind the kick on the two downbeats.
 events=[(ch,ins,t+1,n,d-1,v*.84) if ch==5 and t in (30*72,31*72)
         else (ch,ins,t,n,d,v) for ch,ins,t,n,d,v in events]
@@ -118,20 +151,31 @@ chart=[
 chords.update({'Dm':'C4 F4','Dm2':'F4 A4','Fadd':'G3 C4','open':'Bb3 F4'})
 chart[23]='F2 F9 C3 F2'
 chart[27]='F2 open C3 F2'
+chart.extend([
+'G2 G D3 G','G2 G B2 G','C3 C G2 Cm','C3 C A2 F2',
+'F2 F C3 F2','F2 F A2 F','Bb2 B F2 B6','Bb2 B A2 B7',
+'G2 G D3 G','G2 G B2 G','C3 C G2 Cm','C3 C G2 Cm',
+'C3 c G2 c','C3 c E2 c','F2 F C3 open','F2 F C3 F2',
+])
 assert len(chart)==bars
+bass_pickups={7:'A2',15:'D3',19:'E2',23:'A2',27:'C3',43:'Bb2'}
 for b,row in enumerate(chart):
     a=row.split()
     for j in [0,4]:
-        put(1,'bass',b,j,a[j//2],2.65 if not j else 1.57 if b in (7,15,19,23,27) else 2.13,1 if not j else .91)
-        if b in (14,23,31) and j==4:continue
+        if b in (31,39) and j==4:
+            put(1,'bass',b,4,'A2',1.64,.94)
+            put(1,'bass',b,6,'Ab2',1.64,.89)
+            continue
+        put(1,'bass',b,j,a[j//2],2.65 if not j else 1.57 if b in bass_pickups else 2.13,1 if not j else .91)
+        if b in (14,23,47) and j==4:continue
         for k,n in enumerate(chords[a[j//2+1]].split()):
             put(2+k,'piano',b,j+2+k*.10,n,1.24 if b%4!=3 else .96,(.91 if j else 1)*[1,.9][k])
-    if b in (7,15,19,23,27):
-        put(1,'bass',b,6,{7:'A2',15:'D3',19:'E2',23:'A2',27:'C3'}[b],1.48,.76)
+    if b in bass_pickups:
+        put(1,'bass',b,6,bass_pickups[b],1.48,.76)
     put(6,'kick',b,0,36,1.6,.89)
-    if b in (0,8,16,24):
+    if b in (0,8,16,24,32,40):
         put(7,'shaker',b,0,46,1.72,.88)
-    if b==31:
+    if b in (31,39,47):
         put(7,'block',b,2,76,.8,.68)
         continue
     for j in [2,6]:
@@ -162,6 +206,9 @@ ornament(motif('D5 - . F5 - -'),3,-1.2,5)
 ornament(motif('Eb5 - . G5 - -'),3,-.74,4)
 ornament(motif('F5 - - - . . A4 C5'),0,-.8,4)
 ornament([9],5,-1.65,5)
+ornament([33,37,45],0,-1.25,5)
+ornament([41],0,-2.35,7)
+ornament([47],0,-.72,4)
 ornament([17,19,20,22],0,-1.4,6)
 assert set(scoops)<={e[2] for e in events if e[0]==0}
 # Insert one extra pass of the opening accompaniment. Use a higher
@@ -426,8 +473,8 @@ struct.pack_into('<H',spc,37,0x200)
 spc[43]=0xef
 tag(0x2e,name)
 tag(0x4e,'Meadow Trail')
-tag(0x7e,'Original score | 32 bars | 2/4')
-tag(0xa9,'104')
+tag(0x7e,'Original score | 48 bars | 2/4')
+tag(0xa9,'156')
 tag(0xac,'03000')
 (root/(name+'.spc')).write_bytes(spc+ram+dsp+bytes(128))
 # Editable General MIDI score
@@ -450,7 +497,7 @@ def track(label,ev):
         last=tick
     data+=vlq(960*bars-last)+meta(47,b'')
     return chunk(b'MTrk',data)
-markers={0:'Loop start',4:'Opening variation',8:'Opening theme returns',12:'Voice memo variation',14:'Turnaround',16:'B - Flute theme',20:'Marimba fills',23:'Pickup',24:'Reprise',30:'Flute and marimba harmony',32:'Loop end'}
+markers={0:'Loop start',4:'Opening variation',8:'Opening theme returns',12:'Voice memo variation',14:'Turnaround',16:'B - Flute theme',20:'Marimba fills',23:'Pickup',24:'Reprise',30:'Flute and marimba harmony',32:'C - Flute arpeggios',40:'C variation',48:'Loop end'}
 tracks=[track(name,[(0,0,meta(81,(540000).to_bytes(3,'big'))),(0,0,meta(88,bytes([2,2,24,8]))),(0,0,meta(89,bytes([254,0])))]+[(960*b,0,meta(6,m.encode())) for b,m in markers.items()])]
 for ch,label,pg,pan,gain in [(0,'Meadow flute',74,63,106),(1,'Upright bass',32,64,92),(2,'Piano left',3,35,75),(3,'Piano right',3,79,73),(5,'Marimba',12,91,76),(9,'Light percussion',0,64,79)]:
     ev=[(0,0,bytes([176+ch,10,pan])),(0,0,bytes([176+ch,7,gain]))]

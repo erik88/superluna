@@ -774,12 +774,12 @@ pub(crate) struct TrackBeatInfo {
 /// Data-driven beat timing table for tracks with beat-synced visuals.
 pub(crate) const TRACK_BEAT_TABLE: &[TrackBeatInfo] = &[
     // Meadow Trail - Tailwind: 2/4 time, 540 ms/beat (111.111... BPM),
-    // 32 bars = 64 beats = 34.56 s exact gapless loop with beat 1 at 0.0 s.
+    // 48 bars = 96 beats = 51.84 s exact gapless loop with beat 1 at 0.0 s.
     TrackBeatInfo {
         track: "04-meadow-trail.ogg",
         bpm: 60.0 / 0.54,
         beats_per_bar: 2,
-        loop_secs: 34.56,
+        loop_secs: 51.84,
         phase_offset_secs: 0.0,
     },
 ];
@@ -958,7 +958,7 @@ mod tests {
         let info = track_beat_info("04-meadow-trail.ogg").expect("meadow trail has beat info");
         assert_eq!(info.beats_per_bar, 2);
         assert!((info.bpm - 111.111_111_111).abs() < 1e-4);
-        assert!((info.loop_secs - 34.56).abs() < 1e-9);
+        assert!((info.loop_secs - 51.84).abs() < 1e-9);
         assert_eq!(info.phase_offset_secs, 0.0);
 
         // Beat 1 (bar 0, beat 0) downbeat at t = 0.0 s.
@@ -1010,11 +1010,15 @@ mod tests {
             assert!((seam.sway - 1.0).abs() < 1e-4);
         }
 
-        // Just before the seam wraps safely without producing beat_phase >= 1.0 or out-of-range beat_index.
+        let c_part = info.beat_state_at(34.56);
+        assert_eq!(c_part.beat_index, 64);
+        assert_eq!(c_part.bar_beat, 0);
+
+        // Just before the seam, rounding must keep the phase and index in range.
         let near_end = info.beat_state_at(info.loop_secs - 1e-9);
         assert!(near_end.active);
         assert!(near_end.beat_phase >= 0.0 && near_end.beat_phase < 1.0);
-        assert!(near_end.beat_index < 64);
+        assert!(near_end.beat_index < 96);
 
         // Mid-loop offset after several loops matches first loop.
         let first = info.beat_state_at(12.96 + 0.18);
