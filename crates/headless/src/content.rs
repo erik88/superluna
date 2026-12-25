@@ -122,6 +122,26 @@ impl Content {
         })
     }
 
+    /// Load or override a single level from an external `.ron` file (e.g. a recorded playtest
+    /// snapshot) using this content directory's `entities.ron` and scripts.
+    pub fn load_level_file(&mut self, path: impl AsRef<Path>) -> Result<String, String> {
+        let path = path.as_ref();
+        let entities = read(&self.dir.join("entities.ron"))?;
+        let level = Level::parse(&read(path)?, &entities)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        for def in level.defs.values() {
+            if !self.scripts.has(&def.script) {
+                return Err(format!(
+                    "{}: entity uses missing script '{}'",
+                    level.id, def.script
+                ));
+            }
+        }
+        let id = level.id.clone();
+        self.levels.insert(id.clone(), Arc::new(level));
+        Ok(id)
+    }
+
     pub fn level(&self, id: &str) -> Result<Arc<Level>, String> {
         self.levels.get(id).cloned().ok_or_else(|| {
             let known: Vec<&str> = self.levels.keys().map(String::as_str).collect();

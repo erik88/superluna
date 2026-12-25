@@ -3,8 +3,8 @@ use crate::model::{EditorEntity, EditorLevel, GridCell};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::BTreeMap;
 use superluna_core::{
-    EntityDef, EntityPath, EntitySpawn, PathMode, SCREEN_H, SCREEN_W, SemiSolidCell,
-    SemiSolidSlope, SlopeGrade, SlopeKind, TILE_PX, Tile,
+    EntityDef, EntityPath, EntitySpawn, PathMode, SCREEN_H, SCREEN_W, SemiSolid, SemiSolidCell,
+    SemiSolidSlope, SlopeGrade, SlopeKind, TILE_PX, Tile, WorldTheme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,10 +96,12 @@ impl Camera {
 #[derive(Clone, Debug, Default)]
 pub struct CanvasInteraction {
     pub hover_tile: Option<(i32, i32)>,
+    pub hover_semisolid_corner: Option<(usize, SemiSolidCorner)>,
     pub last_paint_tile: Option<(i32, i32)>,
     pub rect_start: Option<(i32, i32)>,
     pub rect_erase: bool,
     pub dragging_selection: Option<DragSelection>,
+    pub resizing_semisolid: Option<ResizeSemiSolid>,
     pub stroke_snapshot_taken: bool,
 }
 
@@ -107,6 +109,39 @@ pub struct CanvasInteraction {
 pub struct DragSelection {
     pub selection: Selection,
     pub grab_offset: (i32, i32),
+}
+
+/// Which corner handle of a selected [`SemiSolid`] is being hovered or dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SemiSolidCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl SemiSolidCorner {
+    const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    fn cursor_icon(self) -> egui::CursorIcon {
+        match self {
+            Self::TopLeft | Self::BottomRight => egui::CursorIcon::ResizeNwSe,
+            Self::TopRight | Self::BottomLeft => egui::CursorIcon::ResizeNeSw,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ResizeSemiSolid {
+    pub index: usize,
+    pub corner: SemiSolidCorner,
+    /// Original bounding box edges `(left, top, right, bottom)` in tile coordinates.
+    pub orig_bounds: (i32, i32, i32, i32),
 }
 
 /// Inputs and callbacks emitted by a single canvas frame.
@@ -311,7 +346,7 @@ pub fn show_canvas(
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 
-    // Compute hovered tile.
+    // Compute hovered tile and semi-solid corner handle.
     let pointer_pos = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
@@ -323,6 +358,12 @@ pub fn show_canvas(
         )
     });
     interaction.hover_tile = hover_tile;
+    interaction.hover_semisolid_corner = if !is_panning && tool == Tool::Select {
+        pointer_pos
+            .and_then(|pos| hit_test_semisolid_corner(level, *selection, camera, rect.min, pos))
+    } else {
+        None
+    };
 
     // Handle editing interactions (only when not panning).
     if !is_panning {
@@ -339,6 +380,11 @@ pub fn show_canvas(
             interaction,
             &mut out,
         );
+        if let Some(resize) = interaction.resizing_semisolid {
+            ui.ctx().set_cursor_icon(resize.corner.cursor_icon());
+        } else if let Some((_, corner)) = interaction.hover_semisolid_corner {
+            ui.ctx().set_cursor_icon(corner.cursor_icon());
+        }
     }
 
     // --- Render world ---
@@ -346,34 +392,33 @@ pub fn show_canvas(
     let level_h_px = (level.height as f32) * TILE_PX as f32;
     let level_rect = camera.world_rect(rect.min, 0.0, 0.0, level_w_px, level_h_px);
 
-    let theme = art.theme(level.theme);
-
-    // 1. Sky backdrop inside level bounds.
-    let sky_clip = painter.with_clip_rect(level_rect.intersect(rect));
-    let sky_w = theme.sky.size_vec2().x;
-    let tile_count_x = (level_w_px / sky_w).ceil().max(1.0) as i32;
-    for i in 0..tile_count_x {
-        let seg = camera.world_rect(rect.min, i as f32 * sky_w, 0.0, sky_w, level_h_px);
-        sky_clip.image(
-            theme.sky.id(),
-            seg,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    }
-
-    // Visible tile range.
+    // Visible world bounds and tile range.
     let vis_min = camera.screen_to_world(rect.min, rect.min);
     let vis_max = camera.screen_to_world(rect.min, rect.max);
+
+    let theme = art.theme(level.theme);
+
+    // 1. Sky backdrop inside level bounds (tiled at native 1:1 scale, never stretched).
+    draw_sky_backdrop(
+        &painter,
+        rect,
+        level_rect,
+        level.theme,
+        &theme.sky,
+        camera,
+        level_w_px,
+        level_h_px,
+        vis_min,
+        vis_max,
+    );
+
     let c0 = ((vis_min.x / TILE_PX as f32).floor() as i32 - 1).max(0);
     let r0 = ((vis_min.y / TILE_PX as f32).floor() as i32 - 1).max(0);
     let c1 = ((vis_max.x / TILE_PX as f32).ceil() as i32 + 1).min(level.width as i32 - 1);
     let r1 = ((vis_max.y / TILE_PX as f32).ceil() as i32 + 1).min(level.height as i32 - 1);
 
     // 2. Layered semi-solids.
-    draw_semisolids(
-        &painter, rect.min, level, theme, camera, c0, r0, c1, r1, *selection,
-    );
+    draw_semisolids(&painter, rect.min, level, theme, camera, c0, r0, c1, r1);
 
     // 3. Autotiled terrain, platforms, slopes, goals.
     let rt = RenderTiles::build(level);
@@ -504,6 +549,22 @@ pub fn show_canvas(
         StrokeKind::Outside,
     );
 
+    // 10b. Selected semi-solid outline and draggable corner resize handles (above terrain).
+    if let Some(Selection::SemiSolid(idx)) = *selection
+        && let Some(ss) = level.semisolids.get(idx)
+    {
+        draw_semisolid_selection_overlay(
+            &painter,
+            rect.min,
+            ss,
+            idx,
+            camera,
+            tool == Tool::Select,
+            interaction.hover_semisolid_corner,
+            interaction.resizing_semisolid,
+        );
+    }
+
     // 11. Optional 256×224 SNES viewport guide centered on hovered tile (or screen center).
     if show_screen_frame {
         let anchor_world = hover_tile
@@ -571,6 +632,8 @@ pub fn show_canvas(
         && level.in_bounds(hc, hr)
         && response.hovered()
         && !is_panning
+        && interaction.hover_semisolid_corner.is_none()
+        && interaction.resizing_semisolid.is_none()
     {
         let tile_r = camera.tile_rect(rect.min, hc, hr);
         let border = match tool {
@@ -643,43 +706,89 @@ fn handle_pointer_interactions(
         interaction.last_paint_tile = None;
         interaction.stroke_snapshot_taken = false;
         interaction.dragging_selection = None;
+        interaction.resizing_semisolid = None;
     }
 
     match tool {
         Tool::Select => {
             if primary_pressed {
-                // Hit-test order: selected entity's waypoints -> entities -> slopes -> semisolids.
-                let hit = hit_test_waypoint(level, defs, *selection, wpos)
-                    .or_else(|| hit_test_entity(level, defs, wpos).map(Selection::Entity))
-                    .or_else(|| hit_test_slope(level, tile).map(Selection::Slope))
-                    .or_else(|| hit_test_semisolid(level, tile).map(Selection::SemiSolid));
-                *selection = hit;
-                if let Some(sel) = hit {
-                    let anchor = selection_anchor(level, sel);
-                    interaction.dragging_selection = Some(DragSelection {
-                        selection: sel,
-                        grab_offset: (tile.0 - anchor.0, tile.1 - anchor.1),
+                // Selected semi-solid corner handles take priority so corners remain easy to grab
+                // even when overlapping tiles or entities.
+                if let Some((idx, corner)) =
+                    hit_test_semisolid_corner(level, *selection, camera, canvas_min, pos)
+                    && let Some(ss) = level.semisolids.get(idx)
+                {
+                    interaction.resizing_semisolid = Some(ResizeSemiSolid {
+                        index: idx,
+                        corner,
+                        orig_bounds: (ss.x, ss.y, ss.x + ss.w, ss.y + ss.h),
                     });
+                    interaction.dragging_selection = None;
                     interaction.stroke_snapshot_taken = false;
+                } else {
+                    // Hit-test order: selected entity's waypoints -> entities -> slopes -> semisolids.
+                    let hit = hit_test_waypoint(level, defs, *selection, wpos)
+                        .or_else(|| hit_test_entity(level, defs, wpos).map(Selection::Entity))
+                        .or_else(|| hit_test_slope(level, tile).map(Selection::Slope))
+                        .or_else(|| hit_test_semisolid(level, tile).map(Selection::SemiSolid));
+                    *selection = hit;
+                    interaction.resizing_semisolid = None;
+                    if let Some(sel) = hit {
+                        let anchor = selection_anchor(level, sel);
+                        interaction.dragging_selection = Some(DragSelection {
+                            selection: sel,
+                            grab_offset: (tile.0 - anchor.0, tile.1 - anchor.1),
+                        });
+                        interaction.stroke_snapshot_taken = false;
+                    }
                 }
             }
-            if response.dragged_by(egui::PointerButton::Primary)
-                && let Some(drag) = interaction.dragging_selection
-            {
-                let target = (tile.0 - drag.grab_offset.0, tile.1 - drag.grab_offset.1);
-                let cur = selection_anchor(level, drag.selection);
-                if target != cur {
-                    if !interaction.stroke_snapshot_taken {
-                        out.push_undo = Some(level.clone());
-                        interaction.stroke_snapshot_taken = true;
+            if response.dragged_by(egui::PointerButton::Primary) {
+                if let Some(resize) = interaction.resizing_semisolid {
+                    let drag_edge = (
+                        (wpos.x / TILE_PX as f32).round() as i32,
+                        (wpos.y / TILE_PX as f32).round() as i32,
+                    );
+                    if let Some(ss) = level.semisolids.get(resize.index) {
+                        let (nx, ny, nw, nh) = compute_semisolid_corner_resize(
+                            ss,
+                            resize.corner,
+                            resize.orig_bounds,
+                            drag_edge,
+                            level.width as i32,
+                            level.height as i32,
+                        );
+                        if (nx, ny, nw, nh) != (ss.x, ss.y, ss.w, ss.h) {
+                            if !interaction.stroke_snapshot_taken {
+                                out.push_undo = Some(level.clone());
+                                interaction.stroke_snapshot_taken = true;
+                            }
+                            let ss_mut = &mut level.semisolids[resize.index];
+                            ss_mut.x = nx;
+                            ss_mut.y = ny;
+                            ss_mut.w = nw;
+                            ss_mut.h = nh;
+                            out.modified = true;
+                            out.status_hint = Some(format!("Semi-solid size: {nw}×{nh}"));
+                        }
                     }
-                    move_selection(level, drag.selection, target);
-                    out.modified = true;
+                } else if let Some(drag) = interaction.dragging_selection {
+                    let target = (tile.0 - drag.grab_offset.0, tile.1 - drag.grab_offset.1);
+                    let cur = selection_anchor(level, drag.selection);
+                    if target != cur {
+                        if !interaction.stroke_snapshot_taken {
+                            out.push_undo = Some(level.clone());
+                            interaction.stroke_snapshot_taken = true;
+                        }
+                        move_selection(level, drag.selection, target);
+                        out.modified = true;
+                    }
                 }
             }
             if secondary_pressed {
                 // Right-click in Select mode clears selection.
                 *selection = None;
+                interaction.resizing_semisolid = None;
             }
         }
 
@@ -1001,6 +1110,241 @@ fn hit_test_semisolid(level: &EditorLevel, tile: (i32, i32)) -> Option<usize> {
     None
 }
 
+const CORNER_HANDLE_HIT_RADIUS: f32 = 10.0;
+
+fn semisolid_corner_world_pos(ss: &SemiSolid, corner: SemiSolidCorner) -> Vec2 {
+    let (c, r) = match corner {
+        SemiSolidCorner::TopLeft => (ss.x, ss.y),
+        SemiSolidCorner::TopRight => (ss.x + ss.w, ss.y),
+        SemiSolidCorner::BottomLeft => (ss.x, ss.y + ss.h),
+        SemiSolidCorner::BottomRight => (ss.x + ss.w, ss.y + ss.h),
+    };
+    Vec2::new((c * TILE_PX) as f32, (r * TILE_PX) as f32)
+}
+
+fn hit_test_semisolid_corner(
+    level: &EditorLevel,
+    selection: Option<Selection>,
+    camera: &Camera,
+    canvas_min: Pos2,
+    screen_pos: Pos2,
+) -> Option<(usize, SemiSolidCorner)> {
+    let Selection::SemiSolid(idx) = selection? else {
+        return None;
+    };
+    let ss = level.semisolids.get(idx)?;
+    let mut best: Option<(SemiSolidCorner, f32)> = None;
+    for corner in SemiSolidCorner::ALL {
+        let wp = semisolid_corner_world_pos(ss, corner);
+        let sp = camera.world_to_screen(canvas_min, wp.x, wp.y);
+        let dist = sp.distance(screen_pos);
+        if dist <= CORNER_HANDLE_HIT_RADIUS && best.is_none_or(|(_, d)| dist < d) {
+            best = Some((corner, dist));
+        }
+    }
+    best.map(|(corner, _)| (idx, corner))
+}
+
+fn compute_semisolid_corner_resize(
+    ss: &SemiSolid,
+    corner: SemiSolidCorner,
+    orig_bounds: (i32, i32, i32, i32),
+    drag_edge: (i32, i32),
+    level_w: i32,
+    level_h: i32,
+) -> (i32, i32, i32, i32) {
+    let (orig_left, orig_top, orig_right, orig_bottom) = orig_bounds;
+    let min_w = (ss.left_slope.width() + ss.right_slope.width()).max(1);
+    let min_h = ss.left_slope.rise().max(ss.right_slope.rise()).max(1);
+    let max_x = level_w.max(min_w);
+    let max_y = level_h.max(min_h);
+    let (ec, er) = drag_edge;
+
+    let (left, right) = match corner {
+        SemiSolidCorner::TopLeft | SemiSolidCorner::BottomLeft => {
+            let right = orig_right.clamp(min_w, max_x);
+            let left = ec.clamp(0, (right - min_w).max(0));
+            (left, right)
+        }
+        SemiSolidCorner::TopRight | SemiSolidCorner::BottomRight => {
+            let left = orig_left.clamp(0, (max_x - min_w).max(0));
+            let right = ec.clamp((left + min_w).min(max_x), max_x);
+            (left, right)
+        }
+    };
+    let (top, bottom) = match corner {
+        SemiSolidCorner::TopLeft | SemiSolidCorner::TopRight => {
+            let bottom = orig_bottom.clamp(min_h, max_y);
+            let top = er.clamp(0, (bottom - min_h).max(0));
+            (top, bottom)
+        }
+        SemiSolidCorner::BottomLeft | SemiSolidCorner::BottomRight => {
+            let top = orig_top.clamp(0, (max_y - min_h).max(0));
+            let bottom = er.clamp((top + min_h).min(max_y), max_y);
+            (top, bottom)
+        }
+    };
+    (
+        left,
+        top,
+        (right - left).max(min_w),
+        (bottom - top).max(min_h),
+    )
+}
+
+/// Height in pixels of the seamless top sky band repeated upward when a level is taller than
+/// the base sky texture (`224 px`).
+fn upper_sky_repeat_band_px(theme: WorldTheme, sky_h: f32) -> f32 {
+    let band: f32 = match theme {
+        // `meadow_sky.png` rows 0..10 are pure upper sky blue above the highest cloud.
+        WorldTheme::Meadow => 10.0,
+        // `moonlit_sky.png` rows 0..15 are starry deep indigo above the crescent moon & clouds.
+        WorldTheme::Twilight => 15.0,
+    };
+    band.min(sky_h).max(1.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_sky_backdrop(
+    painter: &egui::Painter,
+    viewport_rect: Rect,
+    level_rect: Rect,
+    world_theme: WorldTheme,
+    sky: &egui::TextureHandle,
+    camera: &Camera,
+    level_w_px: f32,
+    level_h_px: f32,
+    vis_min: Vec2,
+    vis_max: Vec2,
+) {
+    let clip_rect = level_rect.intersect(viewport_rect);
+    if !clip_rect.is_positive() {
+        return;
+    }
+    let sky_clip = painter.with_clip_rect(clip_rect);
+    let sky_size = sky.size_vec2();
+    let sky_w = sky_size.x.max(1.0);
+    let sky_h = sky_size.y.max(1.0);
+
+    let total_x = (level_w_px / sky_w).ceil().max(1.0) as i32;
+    let min_i = ((vis_min.x / sky_w).floor() as i32).max(0);
+    let max_i = ((vis_max.x / sky_w).ceil() as i32).min(total_x - 1);
+    if min_i > max_i {
+        return;
+    }
+
+    // Anchor the full unstretched sky horizon at the bottom of the level so ground sits against
+    // the horizon glow and clouds never stretch vertically in tall levels.
+    let base_y = level_h_px - sky_h;
+    if base_y < vis_max.y && level_h_px > vis_min.y {
+        for i in min_i..=max_i {
+            let seg = camera.world_rect(viewport_rect.min, i as f32 * sky_w, base_y, sky_w, sky_h);
+            sky_clip.image(
+                sky.id(),
+                seg,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+
+    // Above the anchored sky texture, repeat the upper sky band at native 1:1 pixel height.
+    if base_y > 0.0 && vis_min.y < base_y {
+        let band_h = upper_sky_repeat_band_px(world_theme, sky_h);
+        let uv_band = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, band_h / sky_h));
+        let top_vis = vis_min.y.max(0.0);
+        let bot_vis = vis_max.y.min(base_y);
+        if top_vis < bot_vis {
+            let first_band = ((base_y - bot_vis) / band_h).floor().max(0.0) as i32;
+            let last_band = ((base_y - top_vis) / band_h).ceil().max(1.0) as i32;
+            for b in first_band..last_band {
+                let y = base_y - (b + 1) as f32 * band_h;
+                for i in min_i..=max_i {
+                    let seg =
+                        camera.world_rect(viewport_rect.min, i as f32 * sky_w, y, sky_w, band_h);
+                    sky_clip.image(sky.id(), seg, uv_band, Color32::WHITE);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_semisolid_selection_overlay(
+    painter: &egui::Painter,
+    canvas_min: Pos2,
+    ss: &SemiSolid,
+    idx: usize,
+    camera: &Camera,
+    show_handles: bool,
+    hover_corner: Option<(usize, SemiSolidCorner)>,
+    active_resize: Option<ResizeSemiSolid>,
+) {
+    let outline = camera.world_rect(
+        canvas_min,
+        (ss.x * TILE_PX) as f32,
+        (ss.y * TILE_PX) as f32,
+        (ss.w * TILE_PX) as f32,
+        (ss.h * TILE_PX) as f32,
+    );
+    painter.rect_stroke(
+        outline,
+        0.0,
+        Stroke::new(2.0_f32, Color32::from_rgb(255, 224, 96)),
+        StrokeKind::Inside,
+    );
+
+    if !show_handles {
+        return;
+    }
+
+    for corner in SemiSolidCorner::ALL {
+        let wp = semisolid_corner_world_pos(ss, corner);
+        let sp = camera.world_to_screen(canvas_min, wp.x, wp.y);
+        let is_active = active_resize.is_some_and(|r| r.index == idx && r.corner == corner);
+        let is_hovered = hover_corner == Some((idx, corner));
+        let half = if is_active || is_hovered { 6.5 } else { 5.5 };
+        let fill = if is_active {
+            Color32::from_rgb(255, 165, 65)
+        } else if is_hovered {
+            Color32::from_rgb(255, 250, 210)
+        } else {
+            Color32::from_rgb(255, 224, 96)
+        };
+        let handle_rect = Rect::from_center_size(sp, Vec2::splat(half * 2.0));
+        painter.rect_filled(handle_rect, 2.0, fill);
+        painter.rect_stroke(
+            handle_rect,
+            2.0,
+            Stroke::new(1.5_f32, Color32::from_rgb(28, 30, 42)),
+            StrokeKind::Inside,
+        );
+    }
+
+    // Compact dimensions pill near the top edge so resizing gives instant tile-size feedback.
+    let label = format!("{}×{}", ss.w, ss.h);
+    let badge_pos = Pos2::new(outline.center().x, outline.min.y - 12.0);
+    let badge_rect = Rect::from_center_size(badge_pos, Vec2::new(42.0, 16.0));
+    painter.rect_filled(
+        badge_rect,
+        3.0,
+        Color32::from_rgba_unmultiplied(24, 28, 38, 210),
+    );
+    painter.rect_stroke(
+        badge_rect,
+        3.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(255, 224, 96)),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        badge_pos,
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::monospace(11.0),
+        Color32::from_rgb(255, 245, 200),
+    );
+}
+
 fn selection_anchor(level: &EditorLevel, sel: Selection) -> (i32, i32) {
     match sel {
         Selection::Entity(i) => level
@@ -1086,9 +1430,8 @@ fn draw_semisolids(
     r0: i32,
     c1: i32,
     r1: i32,
-    selection: Option<Selection>,
 ) {
-    for (idx, ss) in level.semisolids.iter().enumerate() {
+    for ss in &level.semisolids {
         let (row_base, slope_row) = match ss.style.as_str() {
             "moss" => (2, 4),
             "timber" => (4, 6),
@@ -1162,21 +1505,6 @@ fn draw_semisolids(
                     }
                 }
             }
-        }
-        if selection == Some(Selection::SemiSolid(idx)) {
-            let outline = camera.world_rect(
-                canvas_min,
-                (ss.x * TILE_PX) as f32,
-                (ss.y * TILE_PX) as f32,
-                (ss.w * TILE_PX) as f32,
-                (ss.h * TILE_PX) as f32,
-            );
-            painter.rect_stroke(
-                outline,
-                0.0,
-                Stroke::new(2.5_f32, Color32::from_rgb(255, 224, 96)),
-                StrokeKind::Inside,
-            );
         }
     }
 }
@@ -1685,5 +2013,135 @@ fn draw_entity(
             Stroke::new(2.2_f32, Color32::from_rgb(255, 224, 96)),
             StrokeKind::Outside,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_semisolid() -> SemiSolid {
+        SemiSolid {
+            x: 10,
+            y: 8,
+            w: 6,
+            h: 4,
+            style: "meadow".to_string(),
+            left_slope: SemiSolidSlope::None,
+            right_slope: SemiSolidSlope::None,
+        }
+    }
+
+    #[test]
+    fn corner_resize_updates_all_four_corners_and_clamps_to_bounds() {
+        let ss = sample_semisolid();
+        let orig = (ss.x, ss.y, ss.x + ss.w, ss.y + ss.h); // (10, 8, 16, 12)
+
+        assert_eq!(
+            compute_semisolid_corner_resize(&ss, SemiSolidCorner::TopLeft, orig, (7, 5), 64, 24),
+            (7, 5, 9, 7)
+        );
+        assert_eq!(
+            compute_semisolid_corner_resize(&ss, SemiSolidCorner::TopRight, orig, (20, 6), 64, 24),
+            (10, 6, 10, 6)
+        );
+        assert_eq!(
+            compute_semisolid_corner_resize(
+                &ss,
+                SemiSolidCorner::BottomLeft,
+                orig,
+                (12, 18),
+                64,
+                24
+            ),
+            (12, 8, 4, 10)
+        );
+        assert_eq!(
+            compute_semisolid_corner_resize(
+                &ss,
+                SemiSolidCorner::BottomRight,
+                orig,
+                (100, 50),
+                64,
+                24
+            ),
+            (10, 8, 54, 16)
+        );
+        // Dragging top-left past bottom-right clamps cleanly to 1x1 without inverting.
+        assert_eq!(
+            compute_semisolid_corner_resize(&ss, SemiSolidCorner::TopLeft, orig, (30, 30), 64, 24),
+            (15, 11, 1, 1)
+        );
+    }
+
+    #[test]
+    fn corner_resize_respects_slope_minimum_dimensions() {
+        let mut ss = sample_semisolid();
+        ss.left_slope = SemiSolidSlope::Gentle(2); // width 4, rise 2
+        ss.right_slope = SemiSolidSlope::Steep(2); // width 2, rise 2
+        // min_w = 6, min_h = 2
+        let orig = (10, 8, 20, 14);
+        assert_eq!(
+            compute_semisolid_corner_resize(
+                &ss,
+                SemiSolidCorner::BottomRight,
+                orig,
+                (11, 8),
+                64,
+                24
+            ),
+            (10, 8, 6, 2)
+        );
+        assert_eq!(
+            compute_semisolid_corner_resize(&ss, SemiSolidCorner::TopLeft, orig, (19, 13), 64, 24),
+            (14, 12, 6, 2)
+        );
+    }
+
+    #[test]
+    fn hit_test_semisolid_corner_detects_each_corner_of_selected_item() {
+        let mut level = EditorLevel::new_blank("t", "T");
+        level.semisolids.push(sample_semisolid());
+        let camera = Camera {
+            pan: Vec2::ZERO,
+            zoom: 2.0,
+        };
+        let canvas_min = Pos2::new(100.0, 50.0);
+        let sel = Some(Selection::SemiSolid(0));
+
+        for corner in SemiSolidCorner::ALL {
+            let wp = semisolid_corner_world_pos(&level.semisolids[0], corner);
+            let sp = camera.world_to_screen(canvas_min, wp.x, wp.y);
+            assert_eq!(
+                hit_test_semisolid_corner(
+                    &level,
+                    sel,
+                    &camera,
+                    canvas_min,
+                    sp + Vec2::new(3.0, -3.0)
+                ),
+                Some((0, corner))
+            );
+        }
+
+        // Far away returns None, and unselected returns None.
+        assert_eq!(
+            hit_test_semisolid_corner(&level, sel, &camera, canvas_min, Pos2::new(0.0, 0.0)),
+            None
+        );
+        let wp = semisolid_corner_world_pos(&level.semisolids[0], SemiSolidCorner::TopLeft);
+        let sp = camera.world_to_screen(canvas_min, wp.x, wp.y);
+        assert_eq!(
+            hit_test_semisolid_corner(&level, None, &camera, canvas_min, sp),
+            None
+        );
+    }
+
+    #[test]
+    fn upper_sky_repeat_band_stays_within_texture_height() {
+        for theme in [WorldTheme::Meadow, WorldTheme::Twilight] {
+            let band = upper_sky_repeat_band_px(theme, 224.0);
+            assert!((1.0..=224.0).contains(&band));
+        }
     }
 }

@@ -263,4 +263,33 @@ mod tests {
         assert_eq!(text, "30*R 2*RJX - L 3*-");
         assert_eq!(parse_inputs(&text).unwrap(), inputs);
     }
+
+    #[test]
+    fn parses_recorded_play_with_diagnostic_comments_and_level_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "superluna-headless-replay-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let content_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+        let mut content = Content::load(&content_dir).unwrap();
+        let custom_ron = "(id: \"rec-custom\", name: \"Rec Custom\", rows: [\"............\", \"..P......G..\", \"############\"])";
+        let custom_path = dir.join("custom.ron");
+        std::fs::write(&custom_path, custom_ron).unwrap();
+        assert_eq!(content.load_level_file(&custom_path).unwrap(), "rec-custom");
+
+        let inputs = parse_inputs("15*R").unwrap();
+        let rec = Replay::record(&content, "rec-custom", 0, &inputs).unwrap();
+        let annotated = format!(
+            "# replay v1\n# recorded_at 2026-12-25T11:30:00Z\n# trigger restart\n# player x=42 y=16 feet_y=41 tile=(2,2) vx=100 vy=0 on_ground=true slope=none sliding=false crouching=false\n{}",
+            rec.to_text().strip_prefix("# replay v1\n").unwrap()
+        );
+        let parsed = Replay::parse(&annotated).unwrap();
+        let check = parsed.check(&content);
+        assert!(check.ok, "problems: {:?}", check.problems);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

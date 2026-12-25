@@ -14,6 +14,7 @@ mod input;
 mod moonwing_art;
 mod overworld;
 mod overworld_art;
+mod recorder;
 mod render;
 mod starlight_bow_art;
 
@@ -56,6 +57,7 @@ use overworld::{
     synthesize_map_enter_sfx_wav, synthesize_map_locked_sfx_wav, synthesize_map_reveal_sfx_wav,
     synthesize_map_step_sfx_wav, synthesize_map_warp_sfx_wav, synthesize_secret_shrine_sfx_wav,
 };
+use recorder::{DEFAULT_RECORDINGS_DIR, PlayRecorder};
 use render::{draw_coin_hud, draw_world};
 #[cfg(test)]
 use std::sync::Arc;
@@ -67,13 +69,24 @@ use superluna_core::{
 use superluna_core::{Level, Powerup};
 
 const SCALE: i32 = 3;
+const MAX_SCALE: i32 = 8;
 pub(crate) const DEFAULT_WORLD_ID: &str = "sunlit-meadow";
 
+fn parse_scale_arg(val: &str) -> Option<i32> {
+    let s: f32 = val.parse().ok()?;
+    if !s.is_finite() || s <= 0.0 {
+        return None;
+    }
+    Some((s.round() as i32).clamp(1, MAX_SCALE))
+}
+
 fn window_conf() -> Conf {
+    let cli = parse_cli_options();
+    let scale = cli.scale.unwrap_or(SCALE);
     Conf {
         window_title: "Superluna".to_string(),
-        window_width: SCREEN_W * SCALE,
-        window_height: SCREEN_H * SCALE,
+        window_width: SCREEN_W * scale,
+        window_height: SCREEN_H * scale,
         high_dpi: false,
         ..Default::default()
     }
@@ -206,6 +219,7 @@ pub(crate) struct CliOptions {
     start_level: Option<String>,
     pub(crate) level_file: Option<String>,
     unlock_all: bool,
+    scale: Option<i32>,
 }
 
 fn parse_cli_args(args: impl IntoIterator<Item = String>) -> CliOptions {
@@ -216,6 +230,8 @@ fn parse_cli_args(args: impl IntoIterator<Item = String>) -> CliOptions {
             opt.start_level = Some(val.to_string());
         } else if let Some(val) = arg.strip_prefix("--level-file=") {
             opt.level_file = Some(val.to_string());
+        } else if let Some(val) = arg.strip_prefix("--scale=") {
+            opt.scale = parse_scale_arg(val);
         } else {
             match arg.as_str() {
                 "--level" => {
@@ -223,6 +239,9 @@ fn parse_cli_args(args: impl IntoIterator<Item = String>) -> CliOptions {
                 }
                 "--level-file" => {
                     opt.level_file = it.next();
+                }
+                "--scale" => {
+                    opt.scale = it.next().as_deref().and_then(parse_scale_arg);
                 }
                 "--unlock-all" => {
                     opt.unlock_all = true;
@@ -397,7 +416,23 @@ async fn main() {
         );
     }
 
-    let mut recording: Vec<Buttons> = Vec::new();
+    let mut recorder = PlayRecorder::new(DEFAULT_RECORDINGS_DIR);
+    let read_level_file_ron = |path: Option<&str>| -> Option<String> {
+        path.and_then(|p| std::fs::read_to_string(p).ok())
+    };
+    let mut active_level_file_ron = read_level_file_ron(cli.level_file.as_deref());
+    let mut active_level_file_id = match &mode {
+        ScreenMode::Level { level_id } if cli.level_file.is_some() => Some(level_id.clone()),
+        _ => None,
+    };
+    if let ScreenMode::Level { level_id } = &mode {
+        let ron_snap = if active_level_file_id.as_deref() == Some(level_id.as_str()) {
+            active_level_file_ron.clone()
+        } else {
+            None
+        };
+        recorder.begin_attempt(level_id, 0, ron_snap);
+    }
     let mut message = String::new();
     let mut message_until = 0.0;
 
@@ -482,6 +517,11 @@ async fn main() {
                             }
                         }
                         ScreenMode::Level { level_id } => {
+                            recorder.finish_attempt("reload");
+                            active_level_file_ron = read_level_file_ron(cli.level_file.as_deref());
+                            if cli.level_file.is_some() {
+                                active_level_file_id = Some(level_id.clone());
+                            }
                             game = make_game(&loaded, level_id);
                             level_clear_recorded = false;
                             pause_menu.close();
@@ -495,7 +535,13 @@ async fn main() {
                             bow_fx.reset(&game);
                             player_death_fx.reset(&game);
                             level_clear_fx.reset(&game);
-                            recording.clear();
+                            let ron_snap =
+                                if active_level_file_id.as_deref() == Some(level_id.as_str()) {
+                                    active_level_file_ron.clone()
+                                } else {
+                                    None
+                                };
+                            recorder.begin_attempt(level_id, 0, ron_snap);
                             message = match music.set_track(game.level.music.as_deref(), true).await
                             {
                                 Ok(()) => "content reloaded".into(),
@@ -515,7 +561,8 @@ async fn main() {
             ScreenMode::Level { level_id } => {
                 let level_id = level_id.clone();
                 if is_key_pressed(KeyCode::F5) {
-                    message = save_replay(&level_id, &recording);
+                    let _ = recorder.flush_now("manual_f5");
+                    message = save_replay(&level_id, recorder.inputs());
                     message_until = now + 4.0;
                 }
 
@@ -527,6 +574,7 @@ async fn main() {
                 {
                     match select_taps.on_press() {
                         SelectAction::RestartLevel => {
+                            recorder.finish_attempt("restart");
                             pause_menu.close();
                             fade.clear();
                             game = make_game(&loaded, &level_id);
@@ -540,7 +588,13 @@ async fn main() {
                             bow_fx.reset(&game);
                             player_death_fx.reset(&game);
                             level_clear_fx.reset(&game);
-                            recording.clear();
+                            let ron_snap =
+                                if active_level_file_id.as_deref() == Some(level_id.as_str()) {
+                                    active_level_file_ron.clone()
+                                } else {
+                                    None
+                                };
+                            recorder.begin_attempt(&level_id, 0, ron_snap);
                             let _ = music.set_track(game.level.music.as_deref(), false).await;
                             message = "Select again: world map".into();
                             message_until = now
@@ -548,6 +602,7 @@ async fn main() {
                                     / superluna_core::FPS as f64;
                         }
                         SelectAction::ReturnToMap => {
+                            recorder.finish_attempt("world_map");
                             pause_menu.close();
                             message_until = 0.0;
                             play_sfx(map_step_sfx.as_ref(), music.muted, MAP_SFX_VOLUME);
@@ -577,6 +632,7 @@ async fn main() {
                         match pause_menu.current_choice() {
                             PauseChoice::Resume => pause_menu.close(),
                             PauseChoice::Restart => {
+                                recorder.finish_attempt("restart");
                                 pause_menu.close();
                                 select_taps.reset();
                                 game = make_game(&loaded, &level_id);
@@ -590,10 +646,17 @@ async fn main() {
                                 bow_fx.reset(&game);
                                 player_death_fx.reset(&game);
                                 level_clear_fx.reset(&game);
-                                recording.clear();
+                                let ron_snap =
+                                    if active_level_file_id.as_deref() == Some(level_id.as_str()) {
+                                        active_level_file_ron.clone()
+                                    } else {
+                                        None
+                                    };
+                                recorder.begin_attempt(&level_id, 0, ron_snap);
                                 let _ = music.set_track(game.level.music.as_deref(), false).await;
                             }
                             PauseChoice::WorldMap => {
+                                recorder.finish_attempt("world_map");
                                 pause_menu.close();
                                 select_taps.reset();
                                 play_sfx(map_step_sfx.as_ref(), music.muted, MAP_SFX_VOLUME);
@@ -606,6 +669,7 @@ async fn main() {
                     let restart_pressed = is_key_pressed(KeyCode::R)
                         || (pad.start_pressed && game.state.status == Status::Dead);
                     if restart_pressed {
+                        recorder.finish_attempt("restart");
                         select_taps.reset();
                         game = make_game(&loaded, &level_id);
                         level_clear_recorded = false;
@@ -618,9 +682,16 @@ async fn main() {
                         bow_fx.reset(&game);
                         player_death_fx.reset(&game);
                         level_clear_fx.reset(&game);
-                        recording.clear();
+                        let ron_snap = if active_level_file_id.as_deref() == Some(level_id.as_str())
+                        {
+                            active_level_file_ron.clone()
+                        } else {
+                            None
+                        };
+                        recorder.begin_attempt(&level_id, 0, ron_snap);
                         let _ = music.set_track(game.level.music.as_deref(), false).await;
                     } else if game.state.status == Status::Dead && is_key_pressed(KeyCode::Escape) {
+                        recorder.finish_attempt("world_map");
                         select_taps.reset();
                         fade.start(PendingTransition::ReturnToMap);
                     }
@@ -642,6 +713,7 @@ async fn main() {
             if let Some(transition) = fade.step() {
                 match transition {
                     PendingTransition::EnterLevel(level_id) => {
+                        recorder.finish_attempt("enter_level");
                         game = make_game(&loaded, &level_id);
                         level_clear_recorded = false;
                         pause_menu.close();
@@ -657,11 +729,18 @@ async fn main() {
                         bow_fx.reset(&game);
                         player_death_fx.reset(&game);
                         level_clear_fx.reset(&game);
-                        recording.clear();
+                        let ron_snap = if active_level_file_id.as_deref() == Some(level_id.as_str())
+                        {
+                            active_level_file_ron.clone()
+                        } else {
+                            None
+                        };
+                        recorder.begin_attempt(&level_id, 0, ron_snap);
                         mode = ScreenMode::Level { level_id };
                         let _ = music.set_track(game.level.music.as_deref(), false).await;
                     }
                     PendingTransition::ReturnToMap => {
+                        recorder.finish_attempt("world_map");
                         pause_menu.close();
                         select_taps.reset();
                         map_confirm_latch.clear();
@@ -795,7 +874,7 @@ async fn main() {
                                 };
                                 play_sfx(sound, music.muted, volume);
                             }
-                            recording.push(b);
+                            recorder.record_step(b, &game);
                         }
                         if let Some(csfx) = coin_fx.step(&game) {
                             let (sound, volume) = match csfx {
@@ -1917,6 +1996,7 @@ mod tests {
             start_level: None,
             level_file: Some(playtest_path.to_string_lossy().to_string()),
             unlock_all: false,
+            scale: None,
         };
         let (loaded, extra_id) = load_startup_content(&base.join("nonexistent-content"), &cli);
         assert_eq!(extra_id.as_deref(), Some("custom-playtest"));
@@ -2025,5 +2105,17 @@ mod tests {
         ));
         assert!(pad_confirm_edge(Buttons::JUMP, Buttons::NONE, false, false));
         assert!(pad_confirm_edge(Buttons::NONE, Buttons::NONE, false, true));
+    }
+
+    #[test]
+    fn cli_scale_argument_parses_and_clamps() {
+        let opt = parse_cli_args(["--scale".to_string(), "4".to_string()]);
+        assert_eq!(opt.scale, Some(4));
+        let opt_eq = parse_cli_args(["--scale=2.5".to_string()]);
+        assert_eq!(opt_eq.scale, Some(3));
+        let opt_hi = parse_cli_args(["--scale=99".to_string()]);
+        assert_eq!(opt_hi.scale, Some(MAX_SCALE));
+        let opt_bad = parse_cli_args(["--scale=0".to_string()]);
+        assert_eq!(opt_bad.scale, None);
     }
 }

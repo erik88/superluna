@@ -1,4 +1,5 @@
 /target
+/recordings/
 /music-prototypes/soundfonts/
 *.local.*
 .DS_Store

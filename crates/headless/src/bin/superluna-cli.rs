@@ -24,6 +24,7 @@ use superluna_headless::{
 struct Args {
     positional: Vec<String>,
     content: String,
+    level_file: Option<String>,
     seed: u64,
     out: Option<String>,
     truth_csv: Option<String>,
@@ -33,6 +34,7 @@ fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         positional: Vec::new(),
         content: "content".into(),
+        level_file: None,
         seed: 0,
         out: None,
         truth_csv: None,
@@ -41,6 +43,7 @@ fn parse_args() -> Result<Args, String> {
     while let Some(x) = it.next() {
         match x.as_str() {
             "--content" => a.content = it.next().ok_or("--content needs a directory")?,
+            "--level-file" => a.level_file = Some(it.next().ok_or("--level-file needs a path")?),
             "--seed" => {
                 a.seed = it
                     .next()
@@ -78,7 +81,10 @@ fn run() -> Result<bool, String> {
         println!("{usage}");
         return Ok(true);
     }
-    let content = Content::load(&args.content)?;
+    let mut content = Content::load(&args.content)?;
+    if let Some(level_file) = &args.level_file {
+        content.load_level_file(level_file)?;
+    }
     match (cmd, &pos[1..]) {
         ("serve", []) => {
             let mut session = Session::new(&content);
@@ -135,6 +141,12 @@ fn run() -> Result<bool, String> {
             Ok(all_ok)
         }
         ("replay", [file]) => {
+            if args.level_file.is_none() {
+                let sibling_ron = Path::new(file).with_extension("ron");
+                if sibling_ron.is_file() {
+                    content.load_level_file(&sibling_ron)?;
+                }
+            }
             let r =
                 Replay::parse(&std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?)?;
             let c = r.check(&content);

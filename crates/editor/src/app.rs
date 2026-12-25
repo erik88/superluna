@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::SystemTime;
 use superluna_core::{
-    EntityDef, EntityPath, PathMode, SemiSolid, SemiSolidSlope, SlopeGrade, SlopeKind, SlopeRun,
-    TILE_PX, WorldTheme,
+    EntityDef, EntityPath, PathMode, SCREEN_H, SCREEN_W, SemiSolid, SemiSolidSlope, SlopeGrade,
+    SlopeKind, SlopeRun, TILE_PX, WorldTheme,
 };
 
 pub struct EditorApp {
@@ -49,6 +49,7 @@ pub struct EditorApp {
     status_message: Option<String>,
     playtest_child: Option<Child>,
     initial_fit_done: bool,
+    monitor_size: Option<Vec2>,
 }
 
 impl EditorApp {
@@ -109,6 +110,7 @@ impl EditorApp {
             status_message,
             playtest_child: None,
             initial_fit_done: false,
+            monitor_size: None,
         }
     }
 
@@ -219,13 +221,14 @@ impl EditorApp {
         }
 
         let tmp_arg = tmp_path.to_string_lossy().to_string();
+        let scale = playtest_scale(self.camera.zoom, self.monitor_size);
+        let scale_arg = scale.to_string();
         let (spawn_result, built_via_cargo) =
             if let Some(bin) = find_frontend_binary(&self.repo_root) {
                 (
                     Command::new(&bin)
                         .current_dir(&self.repo_root)
-                        .arg("--level-file")
-                        .arg(&tmp_arg)
+                        .args(["--level-file", &tmp_arg, "--scale", &scale_arg])
                         .spawn(),
                     false,
                 )
@@ -235,7 +238,15 @@ impl EditorApp {
                 if !cfg!(debug_assertions) {
                     cmd.arg("--release");
                 }
-                cmd.args(["-p", "superluna-frontend", "--", "--level-file", &tmp_arg]);
+                cmd.args([
+                    "-p",
+                    "superluna-frontend",
+                    "--",
+                    "--level-file",
+                    &tmp_arg,
+                    "--scale",
+                    &scale_arg,
+                ]);
                 (cmd.spawn(), true)
             };
 
@@ -244,12 +255,12 @@ impl EditorApp {
                 self.playtest_child = Some(child);
                 self.status_message = Some(if built_via_cargo {
                     format!(
-                        "Building & launching playtest for '{}' (F2 in game reloads after F5)",
+                        "Building & launching playtest for '{}' ({scale}x — F2 in game reloads after F5)",
                         self.level.name
                     )
                 } else {
                     format!(
-                        "Launched playtest for '{}' (F2 in game reloads after F5)",
+                        "Launched playtest for '{}' ({scale}x — F2 in game reloads after F5)",
                         self.level.name
                     )
                 });
@@ -629,6 +640,10 @@ impl EditorApp {
                         self.selection =
                             Some(Selection::SemiSolid(self.level.semisolids.len() - 1));
                         self.tool = Tool::Select;
+                        self.status_message = Some(
+                            "Added semi-solid — drag corner handles to resize or drag body to move"
+                                .to_string(),
+                        );
                         self.revalidate();
                     }
                     if ui
@@ -1313,13 +1328,18 @@ impl EditorApp {
         ui.horizontal(|ui| {
             ui.label("W:");
             changed |= ui
-                .add(egui::DragValue::new(&mut ss.w).range(1..=64))
+                .add(egui::DragValue::new(&mut ss.w).range(1..=512))
                 .changed();
             ui.label("H:");
             changed |= ui
-                .add(egui::DragValue::new(&mut ss.h).range(1..=32))
+                .add(egui::DragValue::new(&mut ss.h).range(1..=128))
                 .changed();
         });
+        ui.label(
+            RichText::new("Tip: drag the corner handles on the canvas to resize.")
+                .small()
+                .color(Color32::from_rgb(160, 172, 194)),
+        );
 
         ui.horizontal(|ui| {
             ui.label("Style:");
@@ -1542,6 +1562,9 @@ impl EditorApp {
 
 impl eframe::App for EditorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
+            self.monitor_size = Some(m);
+        }
         self.handle_shortcuts(ctx);
         self.show_top_bar(ctx);
         self.show_palette_panel(ctx);
@@ -1718,6 +1741,20 @@ fn load_initial_level(
         None,
         Some("Started with a blank sandbox level".to_string()),
     )
+}
+
+fn playtest_scale(zoom: f32, monitor_size: Option<Vec2>) -> i32 {
+    let max_fit = monitor_size
+        .map(|m| {
+            let sx = (m.x * 0.95) / SCREEN_W as f32;
+            let sy = (m.y * 0.92) / SCREEN_H as f32;
+            sx.min(sy).floor().clamp(1.0, 8.0) as i32
+        })
+        .unwrap_or(8);
+    if !zoom.is_finite() || zoom <= 0.0 {
+        return 3.min(max_fit);
+    }
+    (zoom.round() as i32).clamp(1, max_fit)
 }
 
 fn find_frontend_binary(repo_root: &Path) -> Option<PathBuf> {
@@ -1943,5 +1980,19 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn playtest_scale_matches_editor_zoom_and_clamps_to_monitor() {
+        assert_eq!(playtest_scale(2.0, None), 2);
+        assert_eq!(playtest_scale(2.5, None), 3);
+        assert_eq!(playtest_scale(4.2, None), 4);
+        assert_eq!(playtest_scale(0.5, None), 1);
+        assert_eq!(playtest_scale(10.0, None), 8);
+        // 1920x1080 monitor fits up to 4x (1024x896); 5x (1280x1120) overflows vertically.
+        assert_eq!(playtest_scale(6.0, Some(Vec2::new(1920.0, 1080.0))), 4);
+        assert_eq!(playtest_scale(3.0, Some(Vec2::new(1920.0, 1080.0))), 3);
+        // 2560x1440 monitor fits 5x (1280x1120).
+        assert_eq!(playtest_scale(5.0, Some(Vec2::new(2560.0, 1440.0))), 5);
     }
 }
