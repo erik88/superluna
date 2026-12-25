@@ -55,11 +55,16 @@ def brr(y,loop):
         data.extend((i<<4)|j for i,j in zip(ns[::2],ns[1::2]))
     return data
 bank={}
-def sample(inst,hz,length,loop,formula):
+def make_sample(hz,length,loop,formula):
     t=np.arange(length)/16000
     y=formula(t,2*np.pi*t*hz)
     if loop is None:y[-160:]*=np.linspace(1,0,160)
-    bank[inst]=(hz,brr(y,loop),loop)
+    return hz,brr(y,loop),loop
+
+
+def sample(inst,hz,length,loop,formula):
+    bank[inst] = make_sample(hz,length,loop,formula)
+
 def noise(t,lo,hi):
     y=signal.sosfilt(signal.butter(2,[lo,hi],fs=16000,btype='band',output='sos'),rng.normal(size=len(t)))
     return y/np.std(y)
@@ -90,7 +95,7 @@ sample('bongo',0,3104,None,lambda t,p:(s(2*np.pi*(296*t+.32*(1-ex(-t*137))))+.45
 
 
 def write_score(root, name, events, flute_curve, markers, *, bars, sharps,
-                ticks_per_beat, timer, short_releases=()):
+                ticks_per_beat, timer, short_releases=(), samples=None, midi_parts=None):
     """Timer 0 counts in 125 microsecond units. Use the same clock for MIDI and SPC."""
     length = 2 * bars * ticks_per_beat
     beat_us = 125 * timer * ticks_per_beat
@@ -98,7 +103,9 @@ def write_score(root, name, events, flute_curve, markers, *, bars, sharps,
     ram=bytearray(65536)
     dsp=bytearray(128)
     ptr=0x400
-    for i,(inst,(hz,data,loop)) in enumerate(bank.items()):
+    # A score can substitute samples for the stock instrument slots.
+    instruments = bank if samples is None else samples
+    for i,(inst,(hz,data,loop)) in enumerate(instruments.items()):
         struct.pack_into('<HH',ram,0x300+i*4,ptr,ptr+(loop or 0)//16*9)
         ram[ptr:ptr+len(data)]=data
         ptr+=len(data)
@@ -128,7 +135,7 @@ def write_score(root, name, events, flute_curve, markers, *, bars, sharps,
             for j,side in enumerate((1-pan,1+pan)):
                 reg(t,v+j,round(.59*gain*vol*amt*np.sqrt(side)))
         volume(st,1.)
-        root_hz=bank[ins][0]
+        root_hz=instruments[ins][0]
         ratio=440*2**((n-69)/12)/root_hz if root_hz else {46:.83,42:1.26,62:1.24,64:.78,77:.72}.get(n,1)
         pitch=round(ratio*2048)
         def bend(t,amount):
@@ -136,12 +143,12 @@ def write_score(root, name, events, flute_curve, markers, *, bars, sharps,
             reg(t,v+2,p&255)
             reg(t,v+3,p>>8)
         bend(st,1)
-        reg(st,v+4,list(bank).index(ins))
+        reg(st,v+4,list(instruments).index(ins))
         reg(st,v+5,ad)
         reg(st,v+6,sr)
         on[st]|=1<<ch
         off[st+ln]|=1<<ch
-        if ins=='whistle':
+        if ch==0:
             last=0
             for j,semitones in enumerate(flute_curve(st,ln)):
                 if abs(semitones-last)<.0001:continue
@@ -246,7 +253,13 @@ def write_score(root, name, events, flute_curve, markers, *, bars, sharps,
         data+=vlq(960*bars-last)+meta(47,b'')
         return chunk(b'MTrk',data)
     tracks=[track(name,[(0,0,meta(81,beat_us.to_bytes(3,'big'))),(0,0,meta(88,bytes([2,2,24,8]))),(0,0,meta(89,bytes([sharps & 255,0])))]+[(960*b,0,meta(6,m.encode())) for b,m in markers.items()])]
-    for ch,label,pg,pan,gain in [(0,'Meadow flute',74,63,106),(1,'Upright bass',32,64,92),(2,'Piano left',3,35,75),(3,'Piano right',3,79,73),(5,'Marimba',12,91,76),(9,'Light percussion',0,64,79)]:
+    if midi_parts is None:
+        midi_parts = [
+            (0,'Meadow flute',74,63,106), (1,'Upright bass',32,64,92),
+            (2,'Piano left',3,35,75), (3,'Piano right',3,79,73),
+            (5,'Marimba',12,91,76), (9,'Light percussion',0,64,79),
+        ]
+    for ch,label,pg,pan,gain in midi_parts:
         ev=[(0,0,bytes([176+ch,10,pan])),(0,0,bytes([176+ch,7,gain]))]
         if ch!=9:ev.append((0,0,bytes([192+ch,pg])))
         if ch==0:

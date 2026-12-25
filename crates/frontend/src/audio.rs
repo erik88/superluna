@@ -790,6 +790,14 @@ pub(crate) const TRACK_BEAT_TABLE: &[TrackBeatInfo] = &[
         loop_secs: 51.2,
         phase_offset_secs: 0.0,
     },
+    // Meadow Trail - Kite Parade: 64 bars of swung 2/4, 450 ms per beat.
+    TrackBeatInfo {
+        track: "06-kite-parade.ogg",
+        bpm: 60.0 / 0.45,
+        beats_per_bar: 2,
+        loop_secs: 57.6,
+        phase_offset_secs: 0.0,
+    },
 ];
 
 /// Look up rhythmic beat metadata for `track`, if configured.
@@ -1013,6 +1021,19 @@ mod tests {
         assert_eq!((solo.beat_index, solo.bar_beat), (80, 0));
         assert_eq!(info.beat_state_at(51.0).beat_index, 127);
         let restart = info.beat_state_at(51.2);
+        assert_eq!(restart.beat_index, 0);
+        assert_eq!(restart.bar_pulse, 1.0);
+    }
+
+    #[test]
+    fn kite_parade_refrain_and_loop_start_on_downbeats() {
+        let track = "06-kite-parade.ogg";
+        assert!(embedded_music(track).unwrap().starts_with(b"OggS"));
+        let info = track_beat_info(track).unwrap();
+        let refrain = info.beat_state_at(50.4);
+        assert_eq!((refrain.beat_index, refrain.bar_beat), (112, 0));
+        assert_eq!(info.beat_state_at(57.5).beat_index, 127);
+        let restart = info.beat_state_at(57.6);
         assert_eq!(restart.beat_index, 0);
         assert_eq!(restart.bar_pulse, 1.0);
     }

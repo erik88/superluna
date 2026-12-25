@@ -68,7 +68,7 @@ pub(crate) mod embedded {
             include_str!("../../../content/scripts/starlight_bow.rhai"),
         ),
     ];
-    pub const MUSIC: [(&str, &[u8]); 5] = [
+    pub const MUSIC: [(&str, &[u8]); 6] = [
         (
             "01-sunny-meadow.mp3",
             include_bytes!("../../../content/music/01-sunny-meadow.mp3"),
@@ -88,6 +88,10 @@ pub(crate) mod embedded {
         (
             "05-sky-skip.ogg",
             include_bytes!("../../../content/music/05-sky-skip.ogg"),
+        ),
+        (
+            "06-kite-parade.ogg",
+            include_bytes!("../../../content/music/06-kite-parade.ogg"),
         ),
     ];
     pub const TILES_MEADOW: &[u8] = include_bytes!("../../../content/tilesets/meadow.png");
