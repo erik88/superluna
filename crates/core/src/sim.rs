@@ -187,6 +187,9 @@ pub struct State {
     pub cam_y: i32,
     /// Camera horizontal follow direction (-1 left, 1 right), latched with hysteresis.
     pub cam_dir: i32,
+    /// Latched smooth upward vertical camera catch-up after landing above the resting band.
+    #[serde(default)]
+    pub cam_v_catchup: bool,
     pub prev_buttons: Buttons,
     /// Script errors (most recent last, capped), so agents and CI can see them.
     pub script_errors: Vec<String>,
@@ -923,6 +926,7 @@ impl Game {
                 cam_x: 0,
                 cam_y: 0,
                 cam_dir: 1,
+                cam_v_catchup: false,
                 prev_buttons: Buttons::NONE,
                 script_errors: Vec::new(),
                 coins: 0,
@@ -2783,7 +2787,8 @@ impl Game {
         let p = &self.state.player;
         let cx = p.x + f.player_w * SUB / 2 + self.state.cam_dir * f.camera_lead * SUB
             - SCREEN_W * SUB / 2;
-        let cy = p.y + f.player_h * SUB / 2 - SCREEN_H * SUB / 2;
+        let feet_y = p.y + f.current_player_h(p.is_compact()) * SUB;
+        let cy = feet_y - f.camera_vert_top * SUB;
         let max_x = ((self.level.width_px() - SCREEN_W) * SUB).max(0);
         let max_y = ((self.level.height_px() - SCREEN_H) * SUB).max(0);
         (cx.clamp(0, max_x), cy.clamp(0, max_y))
@@ -2817,24 +2822,46 @@ impl Game {
         }
         .clamp(0, max_x);
 
-        // Vertical follow: stay calm during normal jumps; follow grounded elevation changes or
-        // large vertical excursions outside the vertical comfort band.
-        // Anchor to feet so crouching or slope-sliding never jiggles the vertical camera.
-        let feet_y = p.y + f.current_player_h(p.is_compact()) * SUB;
-        let py = feet_y - f.player_h * SUB / 2;
-        let desired_y = (py - SCREEN_H * SUB / 2).clamp(0, max_y);
-        let screen_y = py - self.state.cam_y;
-        let top_margin = 40 * SUB;
-        let bottom_margin = (SCREEN_H - 40) * SUB;
-        let ty = if p.on_ground || screen_y < top_margin || screen_y > bottom_margin {
-            desired_y
-        } else {
-            self.state.cam_y
-        };
+        self.state.cam_x = approach(self.state.cam_x, tx, f.camera_speed);
 
-        let s = f.camera_speed;
-        self.state.cam_x = approach(self.state.cam_x, tx, s);
-        self.state.cam_y = approach(self.state.cam_y, ty, s);
+        // Vertical follow:
+        // - Anchor to feet so crouching, gliding, or slope-sliding never jiggles cam_y.
+        // - Feet rest comfortably inside [camera_vert_top, camera_vert_bottom]; normal jumps stay calm.
+        // - Landing above `camera_vert_top` latches a steady upward catch-up pan (`camera_vert_up_speed`)
+        //   that continues smoothly even across bunny-hops until feet re-enter the resting band.
+        // - Falling or descending below `camera_vert_bottom` tracks downward 1:1 immediately to preserve
+        //   sightline below the player, stopping cleanly on landing with zero snap-back.
+        // - Extreme airborne upward launches (e.g. spring bouncers) that rise above `camera_vert_air_top`
+        //   push `cam_y` upward just enough to keep the player visible inside the viewport.
+        let feet_y = p.y + f.current_player_h(p.is_compact()) * SUB;
+        let top_band = f.camera_vert_top * SUB;
+        let bottom_band = f.camera_vert_bottom * SUB;
+        let air_top = f.camera_vert_air_top * SUB;
+        let screen_feet_y = feet_y - self.state.cam_y;
+
+        if p.on_ground && screen_feet_y < top_band {
+            self.state.cam_v_catchup = true;
+        }
+
+        let mut next_cam_y = self.state.cam_y;
+        if screen_feet_y > bottom_band {
+            self.state.cam_v_catchup = false;
+            next_cam_y = (feet_y - bottom_band).clamp(0, max_y);
+        } else if self.state.cam_v_catchup {
+            let target_y = (feet_y - top_band).clamp(0, max_y);
+            if target_y < next_cam_y {
+                next_cam_y = approach(next_cam_y, target_y, f.camera_vert_up_speed);
+            }
+            if feet_y - next_cam_y >= top_band || next_cam_y <= 0 {
+                self.state.cam_v_catchup = false;
+            }
+        }
+
+        if feet_y - next_cam_y < air_top {
+            next_cam_y = (feet_y - air_top).clamp(0, max_y);
+        }
+
+        self.state.cam_y = next_cam_y;
     }
 }
 

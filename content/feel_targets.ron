@@ -61,13 +61,22 @@
     coyote_frames_fail: 7,                 // ... and this many frames after does not
     buffered_jump_frames: 5,               // pressing jump this many frames before landing still jumps
 
-    // 9. Camera follow, deadzone & turnaround smoothness
+    // 9. Camera follow, deadzone, turnaround smoothness & vertical framing
     camera_lookahead_px: (10, 19),
     camera_deadzone_width_px: (48, 72),
     camera_turnaround_hysteresis_px: (15, 30),
     camera_catchup_speed_subpx: (898, 1350), // ~3.51..5.27 px/f
     camera_max_reversal_step_px: (0, 5),     // no sudden camera jolt on turnaround
     camera_jump_vert_shift_px: (0, 4),       // calm vertical camera during normal jumps
+    camera_vert_top_px: (123, 137),          // resting top edge (feet screen y)
+    camera_vert_bottom_px: (146, 162),       // resting bottom edge (feet screen y)
+    camera_vert_deadzone_px: (18, 30),       // grounded vertical deadzone height
+    camera_vert_bottom_margin_px: (62, 78),  // sightline below feet while falling
+    camera_vert_up_speed_subpx: (614, 922),  // ~2.40..3.60 px/f upward platform catch-up
+    camera_vert_air_pre_land_shift_px: (0, 2), // calm vertical camera during climb ascent
+    camera_vert_fall_overshoot_px: (0, 4),   // 1:1 downward fall tracking with minimal lag
+    camera_vert_drop_snapback_px: (0, 2),    // no snap-back after landing at bottom of band
+    camera_vert_mid_pan_stall_frames: (0, 0), // upward catch-up latch keeps panning on bunny-hop
 
     // 10. Enemy stomp bounce (jump released vs held)
     stomp_bounce_released_px: (9, 17),       // low safety hop when jump is not held

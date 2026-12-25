@@ -985,37 +985,58 @@ mod tests {
     #[test]
     fn meadow_ground_decorations_spawn_only_on_clear_solid_meadow_turf() {
         let loaded = load_embedded();
-        for level_id in ["meadow-1", "meadow-2"] {
-            let level = loaded.level(level_id).unwrap();
-            let game = Game::new(level.clone(), loaded.feel.clone(), 0, &loaded.scripts);
-            let mut kinds = BTreeSet::new();
-            let mut count = 0;
-            for r in 0..level.height {
-                for c in 0..level.width {
-                    if let Some(kind) = meadow_ground_deco_at(&game, c, r) {
-                        count += 1;
-                        kinds.insert(format!("{kind:?}"));
-                        assert_eq!(level.tile(c, r), Tile::Solid);
-                        assert_eq!(level.tile(c, r - 1), Tile::Empty);
-                        assert!(
-                            !level
-                                .coins
-                                .iter()
-                                .any(|coin| coin.x == c && coin.y == r - 1)
-                        );
-                        assert!(!level.spawns.iter().any(|sp| sp.col == c && sp.row == r - 1));
-                    }
+        let entities = include_str!("../../../content/entities.ron");
+        let w = 96;
+        let mut row_above = ".".repeat(w);
+        row_above.replace_range(2..3, "P");
+        row_above.replace_range(12..15, "ooo");
+        row_above.replace_range(24..25, "w");
+        let solid = "#".repeat(w);
+
+        let meadow_ron = format!(
+            "(id: \"synth-meadow\", name: \"Synth Meadow\", theme: Meadow, legend: {{ 'w': \"walker\" }}, rows: [\"{}\", \"{row_above}\", \"{solid}\", \"{solid}\"])",
+            ".".repeat(w)
+        );
+        let meadow =
+            std::sync::Arc::new(superluna_core::Level::parse(&meadow_ron, entities).unwrap());
+        let game = Game::new(meadow.clone(), loaded.feel.clone(), 0, &loaded.scripts);
+        let mut kinds = BTreeSet::new();
+        let mut count = 0;
+        for r in 0..meadow.height {
+            for c in 0..meadow.width {
+                if let Some(kind) = meadow_ground_deco_at(&game, c, r) {
+                    count += 1;
+                    kinds.insert(format!("{kind:?}"));
+                    assert_eq!(meadow.tile(c, r), Tile::Solid);
+                    assert_eq!(meadow.tile(c, r - 1), Tile::Empty);
+                    assert!(
+                        !meadow
+                            .coins
+                            .iter()
+                            .any(|coin| coin.x == c && coin.y == r - 1)
+                    );
+                    assert!(
+                        !meadow
+                            .spawns
+                            .iter()
+                            .any(|sp| sp.col == c && sp.row == r - 1)
+                    );
                 }
             }
-            assert!(count >= 15, "{level_id} should have lively meadow props");
-            assert!(
-                kinds.len() >= 4,
-                "{level_id} should display varied meadow props (got {kinds:?})"
-            );
         }
+        assert!(count >= 15, "synthetic meadow should spawn lively props");
+        assert!(
+            kinds.len() >= 4,
+            "synthetic meadow should display varied props (got {kinds:?})"
+        );
 
         // Twilight levels must never spawn meadow wildflowers.
-        let twilight = loaded.level("moonlit-1").unwrap();
+        let twilight_ron = format!(
+            "(id: \"synth-twilight\", name: \"Synth Twilight\", theme: Twilight, legend: {{ 'w': \"walker\" }}, rows: [\"{}\", \"{row_above}\", \"{solid}\", \"{solid}\"])",
+            ".".repeat(w)
+        );
+        let twilight =
+            std::sync::Arc::new(superluna_core::Level::parse(&twilight_ron, entities).unwrap());
         let game = Game::new(twilight.clone(), loaded.feel.clone(), 0, &loaded.scripts);
         for r in 0..twilight.height {
             for c in 0..twilight.width {

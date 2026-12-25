@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use std::sync::Arc;
 use superluna_core::script_api::NoScripts;
-use superluna_core::{Buttons, Feel, Game, Level, SCREEN_W, SUB, TILE_PX};
+use superluna_core::{Buttons, Feel, Game, Level, SCREEN_H, SCREEN_W, SUB, TILE_PX};
 
 #[derive(Deserialize)]
 struct Targets {
@@ -74,6 +74,15 @@ struct Targets {
     camera_catchup_speed_subpx: (i32, i32),
     camera_max_reversal_step_px: (i32, i32),
     camera_jump_vert_shift_px: (i32, i32),
+    camera_vert_top_px: (i32, i32),
+    camera_vert_bottom_px: (i32, i32),
+    camera_vert_deadzone_px: (i32, i32),
+    camera_vert_bottom_margin_px: (i32, i32),
+    camera_vert_up_speed_subpx: (i32, i32),
+    camera_vert_air_pre_land_shift_px: (i32, i32),
+    camera_vert_fall_overshoot_px: (i32, i32),
+    camera_vert_drop_snapback_px: (i32, i32),
+    camera_vert_mid_pan_stall_frames: (i32, i32),
 
     // 10. Enemy stomp bounce
     stomp_bounce_released_px: (i32, i32),
@@ -173,6 +182,33 @@ fn b(s: &str) -> Buttons {
 
 fn player_screen_x(g: &Game) -> i32 {
     (g.state.player.x + g.feel.player_w * SUB / 2 - g.state.cam_x) / SUB
+}
+
+fn player_screen_feet_y(g: &Game) -> i32 {
+    (g.state.player.y + g.player_h_px() * SUB - g.state.cam_y) / SUB
+}
+
+/// Tall multi-tier platform arena with plenty of vertical scroll room above and below:
+/// - Mid platform at row 24 (cols 14..32), player spawns on col 20
+/// - Upper platform (+4 tiles = 64 px) at row 20 (cols 24..40)
+/// - Bottom floor (-10 tiles = 160 px below mid platform) at row 34 across the arena
+fn tall_tiers() -> Arc<Level> {
+    let w = 80;
+    let h = 44;
+    let mut rows = vec![".".repeat(w); h];
+    rows[20].replace_range(24..40, &"=".repeat(16));
+    rows[23].replace_range(20..21, "P");
+    rows[24].replace_range(14..32, &"=".repeat(18));
+    rows[34] = "#".repeat(w);
+    rows[35] = "#".repeat(w);
+    let file = format!(
+        "(id: \"tall_tiers\", name: \"Tall Tiers\", rows: [{}])",
+        rows.iter()
+            .map(|r| format!("{r:?}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    Arc::new(Level::parse(&file, "{}").unwrap())
 }
 
 struct JumpArc {
@@ -734,6 +770,223 @@ fn camera_behavior() {
         "camera normal jump vertical shift",
         max_vshift,
         t.camera_jump_vert_shift_px,
+    );
+}
+
+#[test]
+fn vertical_camera_behavior() {
+    let t = targets();
+
+    // 1. Climb +4 tiles (+64 px) from mid platform to upper platform:
+    //    - Airborne ascent stays calm before landing
+    //    - Touchdown engages smooth upward catch-up pan
+    //    - Settled feet rest at the top of the vertical deadzone band
+    let mut g = game(tall_tiers());
+    let cam_y_start = g.state.cam_y;
+    let mut pre_land_shift_px = 0;
+    let mut landed_upper = false;
+    let mut max_up_step_subpx = 0;
+    let mut prev_cam_y = g.state.cam_y;
+
+    for i in 0..120 {
+        let input = if i < 20 {
+            b("R")
+        } else if i < 56 {
+            b("RJ")
+        } else if i < 66 {
+            b("R")
+        } else {
+            Buttons::NONE
+        };
+        g.step(input, &NoScripts);
+        let dcy = g.state.cam_y - prev_cam_y;
+        prev_cam_y = g.state.cam_y;
+
+        let feet_tile_y = (g.state.player.y + g.player_h_px() * SUB) / (TILE_PX * SUB);
+        if !landed_upper && g.state.player.on_ground && feet_tile_y <= 20 {
+            landed_upper = true;
+        }
+        if !landed_upper {
+            pre_land_shift_px = pre_land_shift_px.max((g.state.cam_y - cam_y_start).abs() / SUB);
+        }
+        if dcy < 0 {
+            max_up_step_subpx = max_up_step_subpx.max(-dcy);
+        }
+    }
+    assert!(landed_upper, "player should land on the upper +4 tile tier");
+    let settled_top_sy = player_screen_feet_y(&g);
+    in_range(
+        "vertical camera airborne pre-land shift",
+        pre_land_shift_px,
+        t.camera_vert_air_pre_land_shift_px,
+    );
+    in_range(
+        "vertical camera upward catch-up speed",
+        max_up_step_subpx,
+        t.camera_vert_up_speed_subpx,
+    );
+    in_range(
+        "vertical camera resting top feet_y",
+        settled_top_sy,
+        t.camera_vert_top_px,
+    );
+    assert!(
+        cam_y_start - g.state.cam_y >= 60 * SUB,
+        "camera should pan up ~64 px after climbing 4 tiles, shifted {} px",
+        (cam_y_start - g.state.cam_y) / SUB
+    );
+
+    // 2. Drop down -4 tiles (-64 px) from upper tier back to mid tier, then do a full jump:
+    //    - Tracks downward 1:1 once feet reach the bottom of the resting band
+    //    - Preserves generous bottom look-ahead margin
+    //    - Zero snap-back after landing or jumping from the bottom of the band
+    let cam_y_upper = g.state.cam_y;
+    let mut fall_bottom_sy = None;
+    let mut max_fall_overshoot_px = 0;
+    let mut landed_mid = false;
+    let mut cam_y_on_land = 0;
+    let mut post_land_snapback_px = 0;
+    prev_cam_y = g.state.cam_y;
+
+    for i in 0..170 {
+        let input = if i < 45 {
+            b("L")
+        } else if (80..120).contains(&i) {
+            b("J")
+        } else {
+            Buttons::NONE
+        };
+        g.step(input, &NoScripts);
+        let dcy = g.state.cam_y - prev_cam_y;
+        prev_cam_y = g.state.cam_y;
+        let sy = player_screen_feet_y(&g);
+
+        if dcy > 0 {
+            let lock = *fall_bottom_sy.get_or_insert(sy);
+            max_fall_overshoot_px = max_fall_overshoot_px.max((sy - lock).abs());
+        }
+        let feet_tile_y = (g.state.player.y + g.player_h_px() * SUB) / (TILE_PX * SUB);
+        if !landed_mid && i > 20 && g.state.player.on_ground && feet_tile_y == 24 {
+            landed_mid = true;
+            cam_y_on_land = g.state.cam_y;
+        }
+        if landed_mid {
+            post_land_snapback_px =
+                post_land_snapback_px.max((g.state.cam_y - cam_y_on_land).abs() / SUB);
+        }
+    }
+    assert!(landed_mid, "player should land back on the mid tier");
+    let bottom_sy = fall_bottom_sy.expect("camera should scroll down during 64 px drop");
+    let deadzone_px = bottom_sy - settled_top_sy;
+    let bottom_margin_px = SCREEN_H - bottom_sy;
+    let drop_cam_shift_px = (cam_y_on_land - cam_y_upper) / SUB;
+
+    in_range(
+        "vertical camera resting bottom feet_y",
+        bottom_sy,
+        t.camera_vert_bottom_px,
+    );
+    in_range(
+        "vertical camera deadzone height",
+        deadzone_px,
+        t.camera_vert_deadzone_px,
+    );
+    in_range(
+        "vertical camera bottom lookahead margin",
+        bottom_margin_px,
+        t.camera_vert_bottom_margin_px,
+    );
+    in_range(
+        "vertical camera fall tracking overshoot",
+        max_fall_overshoot_px,
+        t.camera_vert_fall_overshoot_px,
+    );
+    in_range(
+        "vertical camera post-drop snapback & bottom jump shift",
+        post_land_snapback_px,
+        t.camera_vert_drop_snapback_px,
+    );
+    assert!(
+        drop_cam_shift_px <= 48,
+        "vertical deadzone should absorb part of the 64 px drop (shifted {drop_cam_shift_px} px)"
+    );
+
+    // 3. Mid-pan bunny-hop continuity: land on the upper tier and immediately jump again 5 frames
+    //    into the upward pan; the upward catch-up latch must keep panning without stalling.
+    let mut gb = game(tall_tiers());
+    let mut pan_started_f = None;
+    let mut bunny_jumped = false;
+    let mut airborne_stall_frames = 0;
+    let mut airborne_checked = 0;
+    prev_cam_y = gb.state.cam_y;
+
+    for i in 0..110 {
+        let input = if i < 20 {
+            b("R")
+        } else if i < 56 {
+            b("RJ")
+        } else if let Some(pf) = pan_started_f {
+            if (pf + 5..pf + 25).contains(&i) {
+                bunny_jumped = true;
+                b("J")
+            } else {
+                Buttons::NONE
+            }
+        } else {
+            b("R")
+        };
+        gb.step(input, &NoScripts);
+        let dcy = gb.state.cam_y - prev_cam_y;
+        prev_cam_y = gb.state.cam_y;
+
+        if pan_started_f.is_none() && dcy < 0 {
+            pan_started_f = Some(i);
+        }
+        if bunny_jumped
+            && !gb.state.player.on_ground
+            && player_screen_feet_y(&gb) < settled_top_sy - 4
+        {
+            airborne_checked += 1;
+            if dcy >= 0 {
+                airborne_stall_frames += 1;
+            }
+        }
+    }
+    assert!(
+        airborne_checked >= 8,
+        "should observe >= 8 airborne frames during mid-pan bunny-hop, saw {airborne_checked}"
+    );
+    in_range(
+        "vertical camera mid-pan bunny-hop stall frames",
+        airborne_stall_frames,
+        t.camera_vert_mid_pan_stall_frames,
+    );
+
+    // 4. Tall freefall (-10 tiles = -160 px) off the left edge of the mid platform down to bottom floor:
+    //    camera must keep up 1:1 with terminal fall speed without letting feet sink below the bottom band.
+    let mut gf = game(tall_tiers());
+    let mut max_tall_fall_overshoot = 0;
+    let mut tracked_fall_frames = 0;
+    prev_cam_y = gf.state.cam_y;
+    for i in 0..160 {
+        gf.step(if i < 100 { b("L") } else { Buttons::NONE }, &NoScripts);
+        let dcy = gf.state.cam_y - prev_cam_y;
+        prev_cam_y = gf.state.cam_y;
+        if dcy > 0 {
+            tracked_fall_frames += 1;
+            let sy = player_screen_feet_y(&gf);
+            max_tall_fall_overshoot =
+                max_tall_fall_overshoot.max((sy - gf.feel.camera_vert_bottom).max(0));
+        }
+    }
+    assert!(
+        tracked_fall_frames >= 15,
+        "expected >= 15 frames of downward fall tracking, got {tracked_fall_frames}"
+    );
+    in_range(
+        "vertical camera tall freefall overshoot",
+        max_tall_fall_overshoot,
+        t.camera_vert_fall_overshoot_px,
     );
 }
 

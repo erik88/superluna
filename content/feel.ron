@@ -41,11 +41,17 @@
     player_h: 24,
     player_crouch_h: 14,
 
-    // Camera follow & turnaround hysteresis.
-    // Camera keeps look-ahead of camera_lead px and stays locked across +/-camera_deadzone px on reversal.
+    // Camera follow, horizontal turnaround hysteresis & vertical deadzone band.
+    // Horizontal camera keeps look-ahead of camera_lead px and stays locked across +/-camera_deadzone px on reversal.
+    // Vertical camera rests player feet in [camera_vert_top, camera_vert_bottom], latches smooth upward
+    // catch-up on higher landings, and follows downward 1:1 below camera_vert_bottom.
     camera_lead: 14,
     camera_deadzone: 34,
-    camera_speed: 1152,       // 4.5 px/frame max catch-up pan
+    camera_speed: 1152,           // 4.5 px/frame max horizontal catch-up pan
+    camera_vert_top: 130,         // resting vertical band top (feet screen y, px)
+    camera_vert_bottom: 154,      // resting vertical band bottom (feet screen y, px; 70 px look-ahead below)
+    camera_vert_up_speed: 768,    // 3.0 px/frame smooth upward platform catch-up
+    camera_vert_air_top: 40,      // airborne top safety margin for high launches (feet screen y, px)
 
     // Slopes (1:1 steep & 2:1 gentle) and downhill slope-sliding.
     slope45_uphill_pct: 73,

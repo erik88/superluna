@@ -54,8 +54,20 @@ pub struct Feel {
     pub camera_lead: i32,
     /// Half-width of the horizontal turnaround deadzone around screen center, pixels.
     pub camera_deadzone: i32,
-    /// Max camera movement per frame, sub-pixels.
+    /// Max horizontal camera movement per frame, sub-pixels.
     pub camera_speed: i32,
+    /// Top edge of the resting vertical camera deadzone band (player feet screen y, pixels).
+    #[serde(default = "default_camera_vert_top")]
+    pub camera_vert_top: i32,
+    /// Bottom edge of the resting vertical camera deadzone band (player feet screen y, pixels).
+    #[serde(default = "default_camera_vert_bottom")]
+    pub camera_vert_bottom: i32,
+    /// Max upward vertical catch-up speed per frame, sub-pixels.
+    #[serde(default = "default_camera_vert_up_speed")]
+    pub camera_vert_up_speed: i32,
+    /// Airborne top safety margin (player feet screen y, pixels) for extreme upward launches.
+    #[serde(default = "default_camera_vert_air_top")]
+    pub camera_vert_air_top: i32,
     /// Uphill speed percentage on 1:1 (45-degree) slopes (e.g. 73 = 73% of flat max speed).
     #[serde(default = "default_slope45_uphill_pct")]
     pub slope45_uphill_pct: i32,
@@ -148,6 +160,22 @@ fn default_player_crouch_h() -> i32 {
 
 fn default_crouch_decel() -> i32 {
     16
+}
+
+fn default_camera_vert_top() -> i32 {
+    130
+}
+
+fn default_camera_vert_bottom() -> i32 {
+    154
+}
+
+fn default_camera_vert_up_speed() -> i32 {
+    768
+}
+
+fn default_camera_vert_air_top() -> i32 {
+    40
 }
 
 fn default_slope45_uphill_pct() -> i32 {
