@@ -61,13 +61,13 @@ The renderer reads the included SPC and writes WAV and Ogg files into `build/`. 
 | `python compose.py` | Generate SPC and MIDI from the score and instrument synthesis in Python. No FFmpeg needed. |
 | `python render.py --rebuild --verify` | Regenerate all four files from source and compare with the supplied references. |
 
-For a small source-control footprint, keep this README, requirements.txt, render.py, compose.py and the SPC. Keep the four reference assets if you want to run all verification checks. Exclude `build/` and `.venv/` from source control.
+For a small source-control footprint, keep this README, requirements.txt, render.py, compose.py, snes.py and the SPC. Keep the four reference assets if you want to run all verification checks. Exclude `build/` and `.venv/` from source control.
 
 ## Edit and rebuild
 
 Edit `compose.py` and run `python render.py --rebuild`. The default command always reads the original SPC. The rebuild flag uses the newly generated one. MIDI edits are independent of this workflow.
 
-The Python score uses zero-based bars, with eight sixteenth-note positions per row. A dash holds the previous note and a dot means rest. The score starts in `tune` and `chart`, with overrides for the repeats and fourth pass before `flute_curve`. The `ornament` calls set pitch scoops. The `sample` calls create the instrument bank. The melody from the voice memo is written as notes, so the recording is unnecessary. The renderer is specific to this cue's tempo and 48-bar form. If changing either, update its frame count and timing checks too.
+The Python score uses zero-based bars, with eight sixteenth-note positions per row. A dash holds the previous note and a dot means rest. The score starts in `tune` and `chart`, with overrides for the repeats and fourth pass before `flute_curve`. The `ornament` calls set pitch scoops. The `sample` calls in `snes.py` create the instrument bank shared with [Sky Skip](../sky-skip/README.md). The melody from the voice memo is written as notes, so the recording is unnecessary. The renderer defaults to this cue's tempo and 48-bar form. If changing either, update its frame count and timing checks too.
 
 ## Reference render and verification
 

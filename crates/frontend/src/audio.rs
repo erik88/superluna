@@ -782,6 +782,14 @@ pub(crate) const TRACK_BEAT_TABLE: &[TrackBeatInfo] = &[
         loop_secs: 51.84,
         phase_offset_secs: 0.0,
     },
+    // Meadow Trail - Sky Skip: 64 bars of 2/4, 400 ms per beat.
+    TrackBeatInfo {
+        track: "05-sky-skip.ogg",
+        bpm: 150.0,
+        beats_per_bar: 2,
+        loop_secs: 51.2,
+        phase_offset_secs: 0.0,
+    },
 ];
 
 /// Look up rhythmic beat metadata for `track`, if configured.
@@ -994,6 +1002,19 @@ mod tests {
         assert_eq!(b2.bar_beat, 0);
         assert!((b2.bar_pulse - 1.0).abs() < 1e-5);
         assert!((b2.sway - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sky_skip_marimba_break_and_loop_land_on_downbeats() {
+        let track = "05-sky-skip.ogg";
+        assert!(embedded_music(track).unwrap().starts_with(b"OggS"));
+        let info = track_beat_info(track).unwrap();
+        let solo = info.beat_state_at(32.0);
+        assert_eq!((solo.beat_index, solo.bar_beat), (80, 0));
+        assert_eq!(info.beat_state_at(51.0).beat_index, 127);
+        let restart = info.beat_state_at(51.2);
+        assert_eq!(restart.beat_index, 0);
+        assert_eq!(restart.bar_pulse, 1.0);
     }
 
     #[test]

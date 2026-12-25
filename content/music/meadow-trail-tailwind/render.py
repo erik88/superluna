@@ -22,29 +22,29 @@ def ffmpeg(*args):
     return subprocess.check_output(["ffmpeg", "-v", "error", "-nostdin", *args])
 
 
-def render(spc, wav):
+def render(spc, wav, cycle_frames=FRAMES, *, peak=0.9234732):
     # Decode past the second loop so we can sample the echo on both sides.
-    raw = ffmpeg("-sample_rate", str(RATE), "-i", str(spc), "-t", str(2 * FRAMES / RATE + 1),
+    raw = ffmpeg("-sample_rate", str(RATE), "-i", str(spc), "-t", str(2 * cycle_frames / RATE + 1),
                  "-ac", "2", "-f", "s16le", "-")
     x = np.frombuffer(raw, "<i2").reshape(-1, 2).astype(float) / 32768
-    if len(x) < 2 * FRAMES + 32:
+    if len(x) < 2 * cycle_frames + 32:
         raise SystemExit("Short SPC decode. Check the FFmpeg libgme demuxer.")
 
     # Blend matching 2 ms windows around two successive loop boundaries.
     # This leaves the length intact and lets the preceding echo ring through.
     r = 32
-    a = x[FRAMES - r:FRAMES + r]
-    b = x[2 * FRAMES - r:2 * FRAMES + r]
+    a = x[cycle_frames - r:cycle_frames + r]
+    b = x[2 * cycle_frames - r:2 * cycle_frames + r]
     w = 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, 2 * r))[:, None]
     join = b * (1 - w) + a * w
-    cycle = x[FRAMES:2 * FRAMES].copy()
+    cycle = x[cycle_frames:2 * cycle_frames].copy()
     cycle[-r:] = join[:r]
     cycle[:r] = join[r:]
     y = signal.resample_poly(cycle, 3, 2, axis=0, padtype="wrap",
                              window=("kaiser", 9.4))
-    if len(y) != FRAMES * OUT_RATE // RATE or np.max(abs(y)) == 0:
+    if len(y) != cycle_frames * OUT_RATE // RATE or np.max(abs(y)) == 0:
         raise SystemExit("Unexpected loop length or empty audio.")
-    y *= 0.9234732 / np.max(abs(y))
+    y *= peak / np.max(abs(y))
 
     # Match the original triangular dither. The original generator had already
     # drawn this many noise samples for eight instruments before writing audio.
@@ -58,9 +58,9 @@ def render(spc, wav):
     return len(pcm)
 
 
-def encode(wav, ogg, frames):
+def encode(wav, ogg, frames, title=TITLE):
     ffmpeg("-y", "-i", str(wav), "-c:a", "libvorbis", "-q:a", "8",
-           "-metadata", "TITLE=" + TITLE, "-metadata", "LOOPSTART=0",
+           "-metadata", "TITLE=" + title, "-metadata", "LOOPSTART=0",
            "-metadata", f"LOOPLENGTH={frames}", "-metadata", f"LOOPEND={frames}",
            str(ogg))
 

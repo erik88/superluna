@@ -14,7 +14,7 @@ Aim for the feeling of setting out across a sunny field. The bass keeps a walkin
 | Piano | Play clipped two-note chords on the “ands.” Spread the two notes slightly across the stereo field and let the bass supply the root. |
 | Percussion | Use a soft kick on 1, a rim tap on 2 and a light offbeat shaker. Save woodblock and bongo flurries for phrase endings. |
 
-Tailwind uses seven of the SNES’s eight voices. Two carry the piano and two share the percussion. Reuse the short instrument samples and subtle echo in `compose.py`. Leave out sustained strings so the little attacks and rests stay audible.
+Tailwind uses seven of the SNES’s eight voices. Two carry the piano and two share the percussion. Reuse the short instrument samples and subtle echo in [snes.py](meadow-trail-tailwind/snes.py). Leave out sustained strings so the little attacks and rests stay audible.
 
 ## Give the tune a signature
 
