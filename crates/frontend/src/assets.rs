@@ -436,3 +436,43 @@ pub(crate) fn load_startup_content(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::embedded;
+    use crate::render::{HILLS_FAR_Y, HILLS_NEAR_Y};
+    use superluna_core::SCREEN_H;
+
+    fn png_height(bytes: &[u8]) -> i32 {
+        assert!(bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n");
+        u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) as i32
+    }
+
+    #[test]
+    fn parallax_layers_cover_screen_bottom() {
+        let layers = [
+            ("meadow_sky", embedded::BG_SKY, 0),
+            ("meadow_hills_far", embedded::BG_HILLS_FAR, HILLS_FAR_Y),
+            ("meadow_hills_near", embedded::BG_HILLS_NEAR, HILLS_NEAR_Y),
+            ("moonlit_sky", embedded::BG_MOONLIT_SKY, 0),
+            (
+                "moonlit_hills_far",
+                embedded::BG_MOONLIT_HILLS_FAR,
+                HILLS_FAR_Y,
+            ),
+            (
+                "moonlit_hills_near",
+                embedded::BG_MOONLIT_HILLS_NEAR,
+                HILLS_NEAR_Y,
+            ),
+        ];
+        for (name, bytes, y_offset) in layers {
+            let bottom = y_offset + png_height(bytes);
+            assert!(
+                bottom >= SCREEN_H,
+                "{name} ends at y={bottom}, leaving a {}px gap above SCREEN_H={SCREEN_H}",
+                SCREEN_H - bottom,
+            );
+        }
+    }
+}

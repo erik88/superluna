@@ -286,6 +286,9 @@ pub(crate) fn draw_coin_hud(game: &Game, art: &Art) {
     }
 }
 
+pub(crate) const HILLS_FAR_Y: i32 = 88;
+pub(crate) const HILLS_NEAR_Y: i32 = 116;
+
 fn draw_parallax_layer(tex: &Texture2D, scroll_x: i32, y: f32) {
     let w = tex.width() as i32;
     let offset = -(scroll_x.rem_euclid(w));
@@ -1124,11 +1127,11 @@ pub(crate) fn draw_world(
     if game.level.theme == WorldTheme::Twilight {
         draw_twilight_twinkles(cx / 20, s.frame, beat);
     }
-    draw_parallax_layer(&theme.hills_far, (cx * 3) / 20, 88.0);
+    draw_parallax_layer(&theme.hills_far, (cx * 3) / 20, HILLS_FAR_Y as f32);
     if meadow_beat_props {
         art.beat.draw_far_hill_props((cx * 3) / 20, beat);
     }
-    draw_parallax_layer(&theme.hills_near, (cx * 7) / 20, 116.0);
+    draw_parallax_layer(&theme.hills_near, (cx * 7) / 20, HILLS_NEAR_Y as f32);
     if meadow_beat_props {
         art.beat.draw_near_hill_props((cx * 7) / 20, beat);
     }
