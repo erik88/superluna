@@ -169,8 +169,6 @@ impl RenderTiles {
                 tiles[r * level.width + c] = match level.grid[r * level.width + c] {
                     GridCell::Solid => Tile::Solid,
                     GridCell::Platform => Tile::Platform,
-                    GridCell::SlopeUp => Tile::Slope(SlopeKind::SteepUp),
-                    GridCell::SlopeDown => Tile::Slope(SlopeKind::SteepDown),
                     GridCell::Goal => Tile::Goal,
                     GridCell::SecretGoal => Tile::SecretGoal,
                     GridCell::Empty

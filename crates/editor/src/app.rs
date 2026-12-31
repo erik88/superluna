@@ -1,4 +1,4 @@
-use crate::art::{EditorArt, draw_sub_rect, slope_tile_col, tile_src};
+use crate::art::{EditorArt, draw_sub_rect, tile_src};
 use crate::canvas::{Brush, Camera, CanvasInteraction, Selection, Tool, show_canvas};
 use crate::model::{EditorLevel, GridCell, UndoHistory};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
@@ -8,7 +8,7 @@ use std::process::{Child, Command};
 use std::time::SystemTime;
 use superluna_core::{
     EntityDef, EntityPath, PathMode, SCREEN_H, SCREEN_W, SemiSolid, SemiSolidSlope, SlopeGrade,
-    SlopeKind, SlopeRun, TILE_PX, WorldTheme,
+    SlopeRun, TILE_PX, WorldTheme,
 };
 
 pub struct EditorApp {
@@ -363,17 +363,15 @@ impl EditorApp {
                 self.selection = None;
             }
 
-            // Number keys 1..=9 pick common tiles directly.
+            // Number keys 1..=7 pick common tiles directly.
             let num_brushes = [
                 (egui::Key::Num1, GridCell::Solid),
                 (egui::Key::Num2, GridCell::Platform),
-                (egui::Key::Num3, GridCell::SlopeUp),
-                (egui::Key::Num4, GridCell::SlopeDown),
-                (egui::Key::Num5, GridCell::Coin),
-                (egui::Key::Num6, GridCell::MoonCoin),
-                (egui::Key::Num7, GridCell::PlayerStart),
-                (egui::Key::Num8, GridCell::Goal),
-                (egui::Key::Num9, GridCell::SecretGoal),
+                (egui::Key::Num3, GridCell::Coin),
+                (egui::Key::Num4, GridCell::MoonCoin),
+                (egui::Key::Num5, GridCell::PlayerStart),
+                (egui::Key::Num6, GridCell::Goal),
+                (egui::Key::Num7, GridCell::SecretGoal),
             ];
             for (k, cell) in num_brushes {
                 if i.key_pressed(k) {
@@ -533,13 +531,11 @@ impl EditorApp {
                     let cells = [
                         (GridCell::Solid, "1  Solid", "#"),
                         (GridCell::Platform, "2  Platform", "="),
-                        (GridCell::SlopeUp, "3  Slope /", "/"),
-                        (GridCell::SlopeDown, "4  Slope \\", "\\"),
-                        (GridCell::Coin, "5  Coin", "o"),
-                        (GridCell::MoonCoin, "6  Moon Coin", "O"),
-                        (GridCell::PlayerStart, "7  Start", "P"),
-                        (GridCell::Goal, "8  Goal", "G"),
-                        (GridCell::SecretGoal, "9  Secret", "S"),
+                        (GridCell::Coin, "3  Coin", "o"),
+                        (GridCell::MoonCoin, "4  Moon Coin", "O"),
+                        (GridCell::PlayerStart, "5  Start", "P"),
+                        (GridCell::Goal, "6  Goal", "G"),
+                        (GridCell::SecretGoal, "7  Secret", "S"),
                     ];
                     for (cell, label, _) in cells {
                         let active = self.brush == Brush::Cell(cell)
@@ -733,24 +729,6 @@ impl EditorApp {
                         ui.painter(),
                         &theme.tiles,
                         tile_src(4, 2),
-                        icon_rect,
-                        Color32::WHITE,
-                    );
-                }
-                GridCell::SlopeUp => {
-                    draw_sub_rect(
-                        ui.painter(),
-                        &theme.slopes,
-                        tile_src(slope_tile_col(SlopeKind::SteepUp), 0),
-                        icon_rect,
-                        Color32::WHITE,
-                    );
-                }
-                GridCell::SlopeDown => {
-                    draw_sub_rect(
-                        ui.painter(),
-                        &theme.slopes,
-                        tile_src(slope_tile_col(SlopeKind::SteepDown), 0),
                         icon_rect,
                         Color32::WHITE,
                     );

@@ -11,8 +11,6 @@ pub enum GridCell {
     Empty,
     Solid,
     Platform,
-    SlopeUp,
-    SlopeDown,
     Goal,
     SecretGoal,
     PlayerStart,
@@ -26,8 +24,6 @@ impl GridCell {
             GridCell::Empty => '.',
             GridCell::Solid => '#',
             GridCell::Platform => '=',
-            GridCell::SlopeUp => '/',
-            GridCell::SlopeDown => '\\',
             GridCell::Goal => 'G',
             GridCell::SecretGoal => 'S',
             GridCell::PlayerStart => 'P',
@@ -41,8 +37,6 @@ impl GridCell {
             GridCell::Empty => "Empty",
             GridCell::Solid => "Solid Terrain (#)",
             GridCell::Platform => "Jump-Through (=)",
-            GridCell::SlopeUp => "45° Slope Up (/)",
-            GridCell::SlopeDown => "45° Slope Down (\\)",
             GridCell::Goal => "Goal (G)",
             GridCell::SecretGoal => "Secret Goal (S)",
             GridCell::PlayerStart => "Player Start (P)",
@@ -165,8 +159,6 @@ impl EditorLevel {
                     '.' | ' ' => GridCell::Empty,
                     '#' => GridCell::Solid,
                     '=' => GridCell::Platform,
-                    '/' => GridCell::SlopeUp,
-                    '\\' => GridCell::SlopeDown,
                     'G' => GridCell::Goal,
                     'S' => GridCell::SecretGoal,
                     'P' => GridCell::PlayerStart,
@@ -348,7 +340,7 @@ impl EditorLevel {
         // Reverse lookup: entity kind -> legend char (skipping reserved grid characters).
         let mut kind_to_char: BTreeMap<&str, char> = BTreeMap::new();
         for (&ch, kind) in &self.legend {
-            if !matches!(ch, '.' | ' ' | '#' | '=' | '/' | '\\' | 'G' | 'S' | 'P') {
+            if !matches!(ch, '.' | ' ' | '#' | '=' | 'G' | 'S' | 'P') {
                 kind_to_char.entry(kind.as_str()).or_insert(ch);
             }
         }

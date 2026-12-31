@@ -575,8 +575,8 @@ fn bake_path(ep: &EntityPath, w_px: i32, h_px: i32, is_platform: bool) -> BakedP
 /// The on-disk level format: an ASCII grid plus a legend for entities, optional solid slope runs,
 /// optional layered semi-solid hills, and optional explicit coin spawns.
 ///
-/// Grid characters: `.` empty, `#` solid, `=` platform, `/` 45° up-right slope, `\` 45° down-right
-/// slope, `G` goal, `P` player start, `o` coin, `O` big moon coin (unless overridden in `legend`).
+/// Grid characters: `.` empty, `#` solid, `=` platform, `G` goal, `S` secret goal, `P` player
+/// start, `o` coin, `O` big moon coin (unless overridden in `legend`).
 /// Any other character must appear in `legend`, which maps it to an entity kind.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LevelFile {
@@ -673,8 +673,6 @@ impl Level {
                     '.' | ' ' => Tile::Empty,
                     '#' => Tile::Solid,
                     '=' => Tile::Platform,
-                    '/' => Tile::Slope(SlopeKind::SteepUp),
-                    '\\' => Tile::Slope(SlopeKind::SteepDown),
                     'G' => Tile::Goal,
                     'S' => Tile::SecretGoal,
                     'P' => {
@@ -1449,5 +1447,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(twilight_lvl.theme, WorldTheme::Twilight);
+    }
+
+    #[test]
+    fn rejects_grid_slope_characters_and_uses_slope_runs() {
+        assert!(
+            Level::parse("(id: \"t\", name: \"T\", rows: [\"P/.G\", \"####\"])", DEFS).is_err()
+        );
+        assert!(
+            Level::parse(
+                "(id: \"t\", name: \"T\", rows: [\"P\\\\.G\", \"####\"])",
+                DEFS
+            )
+            .is_err()
+        );
+        let lvl = Level::parse(
+            "(id: \"t\", name: \"T\", slopes: [(x: 1, y: 1, rise: 1, dir: 1), (x: 2, y: 1, rise: 1, dir: -1)], rows: [\"P..G\", \"####\"])",
+            DEFS,
+        )
+        .unwrap();
+        assert_eq!(lvl.tile(1, 1), Tile::Slope(SlopeKind::SteepUp));
+        assert_eq!(lvl.tile(2, 1), Tile::Slope(SlopeKind::SteepDown));
     }
 }
